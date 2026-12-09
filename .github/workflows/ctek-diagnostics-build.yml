@@ -1,0 +1,38 @@
+name: CTEK diagnostics build
+on:
+  push:
+    branches: [ctek-diagnostics]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - name: Fetch pinned drivers
+        run: make drivers
+      - name: Verify source
+        run: make verify
+      - name: Build isolated packages
+        env:
+          VERSION: v0.186.0-beta.1
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            bash scripts/build-core.sh linux "$arch" "$RUNNER_TEMP/native-bin-$arch"
+            python3 scripts/package-linux.py "$arch" --binaries "$RUNNER_TEMP/native-bin-$arch" --output "$RUNNER_TEMP/diagnostics"
+            (cd "$RUNNER_TEMP/diagnostics" && sha256sum -c "ftw-linux-$arch.tar.gz.sha256")
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ctek-diagnostics-packages
+          path: ${{ runner.temp }}/diagnostics/
+          if-no-files-found: error
