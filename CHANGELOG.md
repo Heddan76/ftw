@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.187.0
+
+### Minor Changes
+
+- b7e698c: A Modbus driver can be given longer to answer. Set `timeout_s` under its
+  `capabilities.modbus` (1 to 30 seconds; the default stays 5) for a device
+  slower than most, such as a gateway on weak Wi-Fi whose answers arrive just
+  after Core has given up and redialled.
+
+### Patch Changes
+
+- 560062c: Log which forecast learning revision components changed, including meter, measurement options, weather settings, driver entries and script digests, timezone, and confirmed device identities. Existing identity receipts pick up component fingerprints at startup without changing learning reset behavior.
+- 9d5c56f: Open the live `GET /api/savings/night` window at 22:00 on the household clock
+  instead of continuing to show the previous night until midnight.
+
 ## 0.186.1
 
 ### Patch Changes
