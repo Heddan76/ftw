@@ -341,3 +341,9 @@ The first Linux run reached the full Go suite and found a diagnostic
 catalogue classification failure for the initial GET route. The route
 now uses local POST for an explicit charger query and stays out of
 the routine diagnostic GET catalogue. It still only reads the charger.
+
+The [corrected Linux run](https://github.com/Heddan76/ftw/actions/runs/48615103510)
+passed `make verify` for `98494ac706447f91b3eb75e34593b424ef0ee40c`,
+including the Core and protocol test suites, repository checks,
+Go vet and the Core build. The Windows OCPP package tests and
+targeted vet also passed.
