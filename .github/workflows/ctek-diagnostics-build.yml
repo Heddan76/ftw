@@ -19,17 +19,28 @@ jobs:
           cache: false
       - name: Fetch pinned drivers
         run: make drivers
+      - name: Run targeted OCPP diagnostics
+        working-directory: go
+        run: go test -count=1 -v ./internal/ocpp/...
       - name: Verify source
         run: make verify
       - name: Build isolated packages
         env:
-          VERSION: v0.186.0-beta.1
+          VERSION: v0.188.1-beta.1
+          CANDIDATE_TAG: v0.188.1-beta.1
         run: |
           set -euo pipefail
           for arch in amd64 arm64; do
             bash scripts/build-core.sh linux "$arch" "$RUNNER_TEMP/native-bin-$arch"
             python3 scripts/package-linux.py "$arch" --binaries "$RUNNER_TEMP/native-bin-$arch" --output "$RUNNER_TEMP/diagnostics"
-            (cd "$RUNNER_TEMP/diagnostics" && sha256sum -c "ftw-linux-$arch.tar.gz.sha256")
+            (
+              cd "$RUNNER_TEMP/diagnostics"
+              archive="ftw-linux-$arch.tar.gz"
+              sha256sum -c "$archive.sha256"
+              tar -xOzf "$archive" release-version.json |
+                jq -e --arg version "$VERSION" --arg arch "$arch" \
+                  '.version == $version and .arch == $arch and (.state_schema | type == "number" and . > 0)'
+            )
           done
       - uses: actions/upload-artifact@v4
         with:

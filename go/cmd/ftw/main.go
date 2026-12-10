@@ -78,6 +78,7 @@ import (
 	"github.com/srcfl/ftw/go/internal/pvmodel"
 	"github.com/srcfl/ftw/go/internal/selftune"
 	"github.com/srcfl/ftw/go/internal/selfupdate"
+	"github.com/srcfl/ftw/go/internal/socfloor"
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
 	"github.com/srcfl/ftw/go/internal/thermaltwin"
@@ -318,12 +319,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == driverlab.ReplayArgument {
-		if len(os.Args) != 2 || driverlab.RunWorker(os.Stdin, os.Stdout) != nil {
-			os.Exit(2)
-		}
-		return
-	}
 	exitCode := 0
 	reexecAfterShutdown := false
 	defer func() {
@@ -346,10 +341,11 @@ func main() {
 			// Shift os.Args so the subcommand's flag.FlagSet sees its own flags.
 			runNovaClaim(os.Args[2:])
 			return
-		case "password":
+		case "password", "claim":
 			// A container has no separate ftw command, so Core's own binary
-			// resets the house password: docker compose exec ftw /app/ftw
-			// password reset. It asks the running Core on loopback.
+			// resets the house password or the claim: docker compose exec
+			// ftw /app/ftw password reset. It asks the running Core on
+			// loopback.
 			exitCode = ftwcli.Run(os.Args[1:], os.Stdout, os.Stderr)
 			return
 		}
@@ -359,6 +355,7 @@ func main() {
 	retiredShadowSocket := flag.String("ftwdb-shadow-socket", os.Getenv("FTWDB_SHADOW_SOCKET"), "Retired; DuckDB now owns time-series storage")
 	webDir := flag.String("web", "web", "Path to static web UI directory")
 	driverDirFlag := flag.String("drivers", "", "Path to drivers directory (default: <config-dir>/drivers)")
+	boxFile := flag.String("box-file", defaultBoxFile, "Path to the box image's ftw-box.json, which may hold the box's claim code")
 	userDriversDirFlag := flag.String("user-drivers", "", "Path to PERSISTENT user-drivers directory (overlay on top of -drivers). Searched first; falls back to -drivers when a file isn't found here. Designed for docker deploys.")
 	// Developer utility — seeds state.db with N days of synthetic history
 	// so /api/energy/daily has something to render locally. Refuses to run
@@ -436,7 +433,23 @@ func main() {
 		slog.Error("heal settings database", "err", err)
 		os.Exit(1)
 	}
+	// A fix trial that ended without keep leaves its settings behind; put
+	// back the ones from before it.
+	if trial == nil || trial.fix == nil {
+		restoreFixSettings(nativeRoot, *configPath)
+	}
 	cfg, err := config.Load(*configPath)
+	if err != nil && isConfigMissing(*configPath) && claimLinkAtFirstStart(*boxFile, filepath.Dir(*configPath)) {
+		// A new box that waits for its owner on FTW Cloud (ADR 0014)
+		// starts at once, empty and with control off, as a box set up
+		// with an assistant does. The welcome page still offers the wizard.
+		if saveErr := startEmptyForClaim(*configPath); saveErr != nil {
+			slog.Warn("could not start the new box for its claim", "err", saveErr)
+		} else {
+			slog.Info("new box started empty to wait for its owner on FTW Cloud")
+			cfg, err = config.Load(*configPath)
+		}
+	}
 	if err != nil {
 		if isConfigMissing(*configPath) {
 			runBootstrap(*configPath, *webDir, resolveDriverDir())
@@ -808,7 +821,7 @@ func main() {
 	modbusEngine := modbuscli.NewEngine()
 	modbusEngine.SetWriteOwners(cfg.ModbusProxyWriteOwners)
 	reg.ModbusFactory = func(name string, c *config.ModbusConfig) (drivers.ModbusCap, error) {
-		return modbusEngine.Open(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal)
+		return modbusEngine.OpenWithTimeout(c.Host, c.Port, c.UnitID, c.AllowUnverifiedLocal, time.Duration(c.TimeoutS)*time.Second)
 	}
 	if cfg.ModbusProxy.On() {
 		binds, err := cfg.ModbusProxyBinds()
@@ -2232,11 +2245,15 @@ func main() {
 			// discharge is what makes room under it.
 			cfgMu.RLock()
 			watchdog := time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
-			staticFloor := make(map[string]float64, len(cfg.Batteries))
+			// The configured on-grid level is only the fallback: a level the
+			// inverter reports replaces it (socfloor.OnGrid), as for dispatch.
+			configFloor := make(map[string]*float64, len(cfg.Batteries))
+			plannerSoCMin := 0.0
+			if cfg.Planner != nil {
+				plannerSoCMin = cfg.Planner.SoCMin
+			}
 			for name, batteryCfg := range cfg.Batteries {
-				if batteryCfg.SoCMin != nil {
-					staticFloor[name] = *batteryCfg.SoCMin
-				}
+				configFloor[name] = batteryCfg.SoCMin
 			}
 			cfgMu.RUnlock()
 			if watchdog <= 0 {
@@ -2278,9 +2295,11 @@ func main() {
 				}
 				usable++
 				floor := lease.MinBatterySoC
-				if staticFloor[name] > floor {
-					floor = staticFloor[name]
+				var device *float64
+				if v, ok := r.SoCFloorOnGridNow(time.Now()); ok {
+					device = &v
 				}
+				floor = batteryBoostReserveFloor(floor, device, configFloor[name], plannerSoCMin)
 				if *r.SoC <= floor {
 					return loadpoint.BatteryBoostStoppedBatteryReserve
 				}
@@ -2551,10 +2570,16 @@ func main() {
 		// FTW_RELEASE_MIRROR serves the release list at /releases and the
 		// packages at /download/<tag>/, as GitHub does. It exists to test the
 		// native chain with releases that are not published; leave it unset.
-		var releasesURL, nativeReleaseURL string
+		var releasesURL, nativeReleaseURL, fixReleaseURL string
 		if mirror := strings.TrimRight(os.Getenv("FTW_RELEASE_MIRROR"), "/"); mirror != "" {
 			releasesURL, nativeReleaseURL = mirror+"/releases", mirror+"/download"
 			slog.Warn("selfupdate: native releases come from a mirror", "url", mirror)
+		}
+		// FTW_FIX_MIRROR serves fix builds at /download/<tag>/ to test fix
+		// trials without publishing; leave it unset.
+		if mirror := strings.TrimRight(os.Getenv("FTW_FIX_MIRROR"), "/"); mirror != "" {
+			fixReleaseURL = mirror + "/download"
+			slog.Warn("selfupdate: fix builds come from a mirror", "url", mirror)
 		}
 		selfUpdater = selfupdate.New(selfupdate.Config{
 			CurrentVersion:     current,
@@ -2564,6 +2589,10 @@ func main() {
 			NativeTrialTimeout: nativeTrialTimeout,
 			ReleasesURL:        releasesURL,
 			NativeReleaseURL:   nativeReleaseURL,
+			FixReleaseURL:      fixReleaseURL,
+			FixTrials:          fixTrialsHere(),
+			CurrentCommit:      selfupdate.BuildCommit(),
+			FixSettings:        func(tag string) error { return saveFixSettings(nativeRoot, *configPath, tag) },
 			NativeRestart: func() error {
 				restartOnce.Do(func() {
 					reexecAfterShutdown, exitCode = false, 1
@@ -2579,6 +2608,12 @@ func main() {
 		selfUpdater.Start(ctx)
 		slog.Info("selfupdate enabled", "native_root", nativeRoot,
 			"channel", selfUpdater.Info().Channel)
+		trial.armFixWindow(func() {
+			restartOnce.Do(func() {
+				reexecAfterShutdown, exitCode = false, 1
+				close(restartCh)
+			})
+		})
 	}
 
 	// ---- Start HTTP API ----
@@ -2662,6 +2697,15 @@ func main() {
 		st, tel, mpcSvc, heatSvc, lpMgr, lpController, carsRT, priceSvc, ctrl, ctrlMu, plannerPrefs,
 		controlRev, appLinkWatchdog, liveMeasurementOptions, appAPI, appCloud, agents, pvRated,
 	)
+	// The house password's lock, the one answer to whether it is on: Core
+	// asks for it, and a box with it on has an owner (ADR 0014).
+	houseLockOn := func() bool {
+		cfgMu.RLock()
+		defer cfgMu.RUnlock()
+		return cfg.API.LANAuth
+	}
+	// The claim code, before FTW Cloud's first roster can list it.
+	setUpClaim(appEnroll, *boxFile, filepath.Dir(*configPath), houseLockOn)
 	switch {
 	case appLinkErr != nil:
 		slog.Warn("app link unavailable", "err", appLinkErr)
@@ -2716,11 +2760,7 @@ func main() {
 	researchSharer := startResearch(ctx, cfg, cfgMu, st, Version)
 
 	mutationPolicy := apiMutationPolicy()
-	mutationPolicy.LANAuthEnabled = func() bool {
-		cfgMu.RLock()
-		defer cfgMu.RUnlock()
-		return cfg.API.LANAuth
-	}
+	mutationPolicy.LANAuthEnabled = houseLockOn
 	mutationPolicy.VerifyLANSecret = func(secret string) bool {
 		return api.VerifyStoredLANSecret(st, secret)
 	}
@@ -2728,34 +2768,38 @@ func main() {
 
 	bundle := components.BundleFromEnv()
 	var caseBox *communitycase.Box
+	var caseSigner communitycase.Signer
+	if cloudLink != nil {
+		caseSigner = cloudLink.SignCommunityCase
+	}
 	caseService, caseErr := communitycase.NewService(os.Getenv("FTW_COMMUNITY_CASES_URL"))
 	if caseErr == nil {
-		caseBox, caseErr = communitycase.Open(filepath.Join(dataDir, "community-cases"), caseService)
+		caseBox, caseErr = communitycase.Open(filepath.Join(dataDir, "community-cases"), caseService, caseSigner)
 	}
 	if caseErr != nil {
 		slog.Warn("FTW community cases unavailable")
 	}
-	caseRuntime, caseBootRoot := "unknown", nativeRoot
+	caseRuntime := "unknown"
 	if nativeRoot != "" {
 		caseRuntime = "native"
 	}
 	if homeAssistantIngressEnabled() {
-		caseRuntime, caseBootRoot = "home_assistant", dataDir
+		caseRuntime = "home_assistant"
 	}
 	deps = &api.Deps{
-		CommunityCases:    caseBox,
-		CommunityRuntime:  caseRuntime,
-		CommunityBootRoot: caseBootRoot,
-		GridState:         gridTracker,
-		OffGridHeld:       offGrid.Held,
-		OffGridForce:      reg,
-		MutationPolicy:    mutationPolicy,
-		Tel:               tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
+		CommunityCases:   caseBox,
+		CommunityRuntime: caseRuntime,
+		GridState:        gridTracker,
+		OffGridHeld:      offGrid.Held,
+		OffGridForce:     reg,
+		MutationPolicy:   mutationPolicy,
+		Tel:              tel, LogRing: logRing, Ctrl: ctrl, CtrlMu: ctrlMu,
 		State: st,
 		CapMu: capMu, Capacities: capacities, TelemetryCapacities: telemetryCapacities,
 		BatteryIdentity: batteryIdentity,
 		AppEnroll:       appEnrollForAPI(appEnroll, appUplink, st, appLinkEnabled, agents),
 		Agents:          agentsForAPI(agents),
+		Claim:           claimForAPI(appEnroll, agents, cloudLink),
 		FleetPing:       fleetPinger,
 		DriverUsage:     fleetping.NewUsage(cfg.FleetPing.Resolved(), answer.shares),
 		EnergyReport:    energyReport,
@@ -2769,9 +2813,17 @@ func main() {
 		DriverModbusFactory: reg.ModbusFactory,
 		DriverARPLookup:     reg.ARPLookup,
 		Models:              models, ModelsMu: modelsMu, ModelWrites: modelWrites,
-		SelfTune:          selfTune,
-		DtS:               float64(cfg.Site.ControlIntervalS),
-		SaveConfig:        func(path string, cfg *config.Config) error { return config.SaveStored(st, path, cfg) },
+		SelfTune: selfTune,
+		DtS:      float64(cfg.Site.ControlIntervalS),
+		SaveConfig: func(path string, cfg *config.Config) error {
+			err := config.SaveStored(st, path, cfg)
+			if err == nil && appEnroll != nil {
+				// A house password set or removed changes whether the
+				// box waits for its owner.
+				appEnroll.RecheckClaim()
+			}
+			return err
+		},
 		WebDir:            *webDir,
 		ColdDir:           coldDir,
 		DataDir:           dataDir,
@@ -3947,6 +3999,18 @@ func driverCapacitiesFrom(drvList []config.Driver, loadpoints []config.Loadpoint
 // ceilings as the planner. Each battery's soc_max overrides the planner's.
 // The SoC floor is the higher of the battery's and the running planner's
 // soc_min, with the planner's 10 % default.
+// batteryBoostReserveFloor is the charge level a battery boost must not take
+// the battery below: the lease's own floor, raised to the battery's on-grid
+// minimum. That minimum is the inverter's own when its driver reports one,
+// else the config's (socfloor.OnGrid). With neither, only the lease's floor
+// applies, as before the inverter's level was read.
+func batteryBoostReserveFloor(leaseMin float64, device, batteryCfg *float64, plannerMin float64) float64 {
+	if on := socfloor.OnGrid(device, batteryCfg, plannerMin); on.Known() && on.Fract > leaseMin {
+		return on.Fract
+	}
+	return leaseMin
+}
+
 func driverLimitsFrom(drivers []config.Driver, batteries map[string]config.Battery, planner *config.Planner) map[string]control.PowerLimits {
 	ceiling := 1.0
 	if planner != nil && planner.SoCMax > 0 {
