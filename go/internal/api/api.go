@@ -210,7 +210,8 @@ type Deps struct {
 	// OCPPChargers snapshots the OCPP central system's charger map for
 	// GET /api/ocpp/chargers. Nil when the OCPP server is disabled or
 	// failed to start; the endpoint then reports an empty list.
-	OCPPChargers func() map[string]ocpp.ChargerView
+	OCPPChargers          func() map[string]ocpp.ChargerView
+	OCPPCompositeSchedule func(context.Context, string, int) (ocpp.OutletCompositeSchedule, error)
 
 	// EVSend delivers a command to an EV charger by name, routing an OCPP
 	// charge point past the driver registry it is not in. Nil falls back to
@@ -543,6 +544,7 @@ func (s *Server) routes() {
 	s.handle("GET  /api/logs", Local, s.handleGlobalLogs)
 	s.handle("GET  /api/support/dump", Local, s.handleSupportDump)
 	s.handle("GET  /api/ocpp/chargers", Local, s.handleOCPPChargers)
+	s.handle("GET  /api/ocpp/chargers/{id}/composite-schedule", Local, s.handleOCPPCompositeSchedule)
 	s.handle("GET  /api/support/report", Local, s.handleSupportReport)
 	s.handle("POST   /api/drivers/{name}/control", Actuate, s.handleDriverControl)
 	s.handle("DELETE /api/drivers/{name}/control", Actuate, s.handleDriverControlRelease)

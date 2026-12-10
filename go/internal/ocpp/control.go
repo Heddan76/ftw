@@ -367,7 +367,12 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	// stopped waiting. The library calls back once for every request it
 	// queued, on the answer, its own timeout or a disconnect.
 	done := make(chan profileResult, 1)
+	version, _ := s.handler.Version(id)
 	answer := func(r profileResult) {
+		if version == Version16 && r.accepted && target.connector >= 1 && target.connector <= 2 &&
+			target.profileID == ftwProfileID+target.connector {
+			s.recordAcceptedOutletProfile(alias, target, amps, numberPhases)
+		}
 		release()
 		done <- r
 	}
@@ -377,7 +382,6 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	// library's send blocks while its request pump is stalled, so it runs on
 	// its own goroutine and the wait below still ends on ctx. The slot keeps
 	// this to one goroutine per charger.
-	version, _ := s.handler.Version(id)
 	sent := make(chan error, 1)
 	go func() {
 		var err error

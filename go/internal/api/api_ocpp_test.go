@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+
+	"github.com/lorenzodonini/ocpp-go/ocpp1.6/smartcharging"
 
 	"github.com/srcfl/ftw/go/internal/config"
 	"github.com/srcfl/ftw/go/internal/ocpp"
@@ -101,5 +104,47 @@ func TestOCPPChargersReportsSnapshotSorted(t *testing.T) {
 	}
 	if _, ok := second["steerable"]; ok {
 		t.Fatalf("unprobed charger should omit steerable, got %v", second["steerable"])
+	}
+}
+
+func TestOCPPCompositeScheduleRoute(t *testing.T) {
+	srv := New(&Deps{
+		OCPPCompositeSchedule: func(_ context.Context, id string, connector int) (ocpp.OutletCompositeSchedule, error) {
+			if id == "offline" {
+				return ocpp.OutletCompositeSchedule{}, ocpp.ErrCompositeUnavailable
+			}
+			if id != "garage" || connector != 2 {
+				t.Fatalf("unexpected request %q connector %d", id, connector)
+			}
+			return ocpp.OutletCompositeSchedule{
+				Connector: connector, DurationSeconds: 60,
+				AcceptedProfile: &ocpp.AcceptedOutletProfile{ProfileID: 3, StackLevel: 2, LimitA: 16},
+				Reported:        smartcharging.NewGetCompositeScheduleConfirmation(smartcharging.GetCompositeScheduleStatusRejected),
+			}, nil
+		},
+	})
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/ocpp/chargers/garage/composite-schedule?connector=0", http.StatusBadRequest},
+		{"/api/ocpp/chargers/offline/composite-schedule?connector=2", http.StatusNotFound},
+		{"/api/ocpp/chargers/garage/composite-schedule?connector=2", http.StatusOK},
+	} {
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rr.Code != tc.want {
+			t.Fatalf("%s: status = %d, want %d (%s)", tc.path, rr.Code, tc.want, rr.Body.String())
+		}
+		if tc.want == http.StatusOK {
+			var got ocpp.OutletCompositeSchedule
+			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.AcceptedProfile == nil || got.AcceptedProfile.LimitA != 16 ||
+				got.Reported == nil || got.Reported.Status != smartcharging.GetCompositeScheduleStatusRejected {
+				t.Fatalf("accepted command and charger verdict were not reported separately: %+v", got)
+			}
+		}
 	}
 }

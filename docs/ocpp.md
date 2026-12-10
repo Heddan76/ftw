@@ -570,3 +570,32 @@ example on the bench: it is DC-coupled and bidirectional, runs over MQTT, and
 uses the `ambibox_v2x` driver.
 
 See [writing-a-driver.md](writing-a-driver.md) for that path.
+
+### Read an outlet's reported schedule
+
+From an authenticated local FTW session, request one outlet at a time
+using the station's OCPP identity in the path:
+
+- `GET /api/ocpp/chargers/garage/composite-schedule?connector=1`
+- `GET /api/ocpp/chargers/garage/composite-schedule?connector=2`
+
+The station must be online and adopted, using OCPP 1.6J. Each request
+asks the station for the next 60 seconds in amperes. `reported` is the
+station's OCPP reply, including its status and any schedule. A normal
+OCPP `Rejected` reply remains visible. An unavailable station, a
+busy diagnostic slot and a transport or OCPP error return separate
+HTTP errors.
+
+`accepted_profile` is the latest explicitly addressed outlet profile
+that FTW recorded as accepted on the current WebSocket, as known before
+the query. It reports the profile ID, stack, amperes, acceptance time
+and phase count when specified. It may be absent right after reconnect
+or when only a station-level limit was sent. The charger may still
+hold previously installed profiles. The snapshot and the returned
+schedule are independent observations. A control update can occur
+between them, and local or transaction restrictions can change the
+returned schedule. Confirm actual current with metering.
+
+Read the two outlets sequentially and use this diagnostic on demand.
+The query does not change or clear charging profiles. It does use
+the charger's OCPP request queue, so avoid continuous polling.

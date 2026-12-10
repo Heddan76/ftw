@@ -1719,8 +1719,10 @@ func main() {
 	// disabled or failed to start, which the endpoint reports as an empty
 	// list rather than an error.
 	var ocppChargersFn func() map[string]ocpp.ChargerView
+	var ocppCompositeScheduleFn func(context.Context, string, int) (ocpp.OutletCompositeSchedule, error)
 	if ocppSrv != nil {
 		ocppChargersFn = ocppSrv.Handler().Snapshot
+		ocppCompositeScheduleFn = ocppSrv.CompositeSchedule
 	}
 
 	// Archive observations even when price planning is disabled. The Rust
@@ -2778,22 +2780,23 @@ func main() {
 		DataMaintenanceMu: dataMaintenanceMu,
 		// Rollback points an older Docker Core left beside state.db. They
 		// are listed and deleted, never taken or restored.
-		SnapshotDir:      filepath.Join(filepath.Dir(statePath), "snapshots"),
-		Prices:           priceSvc,
-		Forecast:         forecastSvc,
-		MPC:              mpcSvc,
-		PlannerPrefs:     plannerPrefs,
-		PVModel:          pvSvc,
-		LoadModel:        loadSvc,
-		ThermalTwin:      thermalTwins,
-		HeatPlan:         heatSvc,
-		ControlHolds:     controlHolds,
-		ForecastLearning: forecastTrackerSvc,
-		Loadpoints:       lpMgr,
-		Cars:             carsRT,
-		LoadpointCtrl:    lpController,
-		OCPPChargers:     ocppChargersFn,
-		EVSend:           evSend,
+		SnapshotDir:           filepath.Join(filepath.Dir(statePath), "snapshots"),
+		Prices:                priceSvc,
+		Forecast:              forecastSvc,
+		MPC:                   mpcSvc,
+		PlannerPrefs:          plannerPrefs,
+		PVModel:               pvSvc,
+		LoadModel:             loadSvc,
+		ThermalTwin:           thermalTwins,
+		HeatPlan:              heatSvc,
+		ControlHolds:          controlHolds,
+		ForecastLearning:      forecastTrackerSvc,
+		Loadpoints:            lpMgr,
+		Cars:                  carsRT,
+		LoadpointCtrl:         lpController,
+		OCPPChargers:          ocppChargersFn,
+		OCPPCompositeSchedule: ocppCompositeScheduleFn,
+		EVSend:                evSend,
 		SiteDispatchBlocked: func() string {
 			if reason := setupRuntimeBlockReason(); reason != "" {
 				return reason

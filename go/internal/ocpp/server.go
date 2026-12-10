@@ -38,6 +38,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ocpp16 "github.com/lorenzodonini/ocpp-go/ocpp1.6"
@@ -66,8 +67,9 @@ type Server struct {
 	stopOnce sync.Once
 	// profileSlots admits one unanswered charging profile per charger id;
 	// see attemptLimit.
-	profileMu    sync.Mutex
-	profileSlots map[string]chan struct{}
+	profileMu      sync.Mutex
+	profileSlots   map[string]chan struct{}
+	compositeQuery atomic.Bool
 }
 
 // Start brings up the OCPP CS on the configured bind:port. It returns once

@@ -104,6 +104,8 @@ type chargerState struct {
 	// lastAmps is the most recent charge-point-wide per-phase limit this
 	// charger accepted. A resume with no rate of its own restores it.
 	lastAmps float64
+	// Correlation evidence for explicit outlet profiles on this socket only.
+	acceptedOutletProfiles [2]*AcceptedOutletProfile
 	// version is the OCPP dialect this charger connected with, which decides
 	// how commands are encoded on the way back.
 	version Version
@@ -611,6 +613,7 @@ func (h *Handler) OnConnect(id string) {
 	s.featureProfiles = ""
 	s.steerable = nil
 	s.supportsSecondOutletStack = false
+	s.acceptedOutletProfiles = [2]*AcceptedOutletProfile{}
 	h.cancelIdentityProbeLocked(s)
 	s.identityProbeAttempts = 0
 	h.scheduleIdentityProbeLocked(id, s)

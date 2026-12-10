@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 
@@ -61,4 +62,28 @@ func (s *Server) handleOCPPChargers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, resp)
+}
+
+func (s *Server) handleOCPPCompositeSchedule(w http.ResponseWriter, r *http.Request) {
+	connector := r.URL.Query().Get("connector")
+	if connector != "1" && connector != "2" {
+		http.Error(w, "connector must be 1 or 2", http.StatusBadRequest)
+		return
+	}
+	if s.deps.OCPPCompositeSchedule == nil {
+		http.Error(w, "OCPP is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	result, err := s.deps.OCPPCompositeSchedule(r.Context(), r.PathValue("id"), int(connector[0]-'0'))
+	switch {
+	case errors.Is(err, ocpp.ErrCompositeUnavailable):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, ocpp.ErrCompositeBusy):
+		http.Error(w, err.Error(), http.StatusConflict)
+	case err != nil:
+		http.Error(w, "charger did not return a composite schedule", http.StatusBadGateway)
+	default:
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, result)
+	}
 }

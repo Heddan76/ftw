@@ -80,49 +80,6 @@ func (p *profileReplacementPeer) OnGetCompositeSchedule(req *smartcharging.GetCo
 	return conf, nil
 }
 
-func readTestCompositeLimit(t *testing.T, srv *Server, connector int) float64 {
-	t.Helper()
-	alias, err := srv.sockets.currentID("garage")
-	if err != nil {
-		t.Fatal(err)
-	}
-	type reply struct {
-		conf *smartcharging.GetCompositeScheduleConfirmation
-		err  error
-	}
-	replies := make(chan reply, 1)
-	const duration = 60
-	err = srv.cs.GetCompositeSchedule(alias, func(conf *smartcharging.GetCompositeScheduleConfirmation, err error) {
-		replies <- reply{conf, err}
-	}, connector, duration, func(req *smartcharging.GetCompositeScheduleRequest) {
-		req.ChargingRateUnit = types.ChargingRateUnitAmperes
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case result := <-replies:
-		if result.err != nil {
-			t.Fatal(result.err)
-		}
-		conf := result.conf
-		if conf == nil || conf.Status != smartcharging.GetCompositeScheduleStatusAccepted ||
-			conf.ConnectorId == nil || *conf.ConnectorId != connector || conf.ScheduleStart == nil {
-			t.Fatalf("unexpected composite response for connector %d: %+v", connector, conf)
-		}
-		schedule := conf.ChargingSchedule
-		if schedule == nil || schedule.ChargingRateUnit != types.ChargingRateUnitAmperes ||
-			schedule.Duration == nil || *schedule.Duration != duration ||
-			len(schedule.ChargingSchedulePeriod) != 1 || schedule.ChargingSchedulePeriod[0].StartPeriod != 0 {
-			t.Fatalf("unexpected composite schedule for connector %d: %+v", connector, schedule)
-		}
-		return schedule.ChargingSchedulePeriod[0].Limit
-	case <-time.After(2 * time.Second):
-		t.Fatalf("no composite schedule for connector %d", connector)
-		return 0
-	}
-}
-
 func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
 	testOCPP16ProfileReplacementOnTwoOutlets(t, "1", 1, false)
 }
@@ -173,6 +130,7 @@ func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, reportedMax string, 
 				if verdict := waitSteerable(t, srv, "garage"); verdict.Steerable == nil || !*verdict.Steerable {
 					t.Fatal("capability probe did not settle")
 				}
+				lastAccepted := map[int]float64{}
 				set := func(outlet int, amps int) {
 					t.Helper()
 					name := fmt.Sprintf("garage:%d", outlet)
@@ -182,6 +140,7 @@ func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, reportedMax string, 
 					if err != nil {
 						t.Fatalf("connector %d rejected %d A: %v", outlet, amps, err)
 					}
+					lastAccepted[outlet] = float64(amps)
 					wantStack := 1
 					if distinctStacks && outlet == 2 {
 						wantStack = 2
@@ -195,9 +154,33 @@ func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, reportedMax string, 
 				}
 				check := func(outlet int, want float64) {
 					t.Helper()
-					if got := readTestCompositeLimit(t, srv, outlet); got != want {
-						t.Fatalf("connector %d composite limit = %g A, want %g A", outlet, got, want)
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					result, err := srv.CompositeSchedule(ctx, "garage", outlet)
+					if err != nil {
+						t.Fatal(err)
 					}
+					if result.Reported.Status != smartcharging.GetCompositeScheduleStatusAccepted {
+						t.Fatalf("connector %d returned %s for the composite request", outlet, result.Reported.Status)
+					}
+					schedule := result.Reported.ChargingSchedule
+					if schedule.ChargingRateUnit != types.ChargingRateUnitAmperes ||
+						schedule.Duration == nil || *schedule.Duration != result.DurationSeconds ||
+						len(schedule.ChargingSchedulePeriod) != 1 || schedule.ChargingSchedulePeriod[0].Limit != want {
+						t.Fatalf("connector %d returned %+v, want a constant %g A schedule", outlet, schedule, want)
+					}
+					accepted, hasAccepted := lastAccepted[outlet]
+					if got := result.AcceptedProfile; (got != nil) != hasAccepted ||
+						got != nil && (got.LimitA != accepted || got.ProfileID != outlet+1 || got.AcceptedAt.IsZero()) {
+						t.Fatalf("connector %d accepted profile = %+v, want %g A (present=%t)", outlet, got, accepted, hasAccepted)
+					}
+				}
+
+				// Before any defaults are installed the simulator rejects
+				// the read, without converting that verdict to an error.
+				empty, err := srv.CompositeSchedule(context.Background(), "garage", first)
+				if err != nil || empty.Reported.Status != smartcharging.GetCompositeScheduleStatusRejected || empty.AcceptedProfile != nil {
+					t.Fatalf("unexpected empty schedule: %+v, %v", empty, err)
 				}
 
 				// Leave a lower-stack zero default in place to expose what a

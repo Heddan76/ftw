@@ -312,3 +312,27 @@ The targeted profile and reconnect tests passed 20 repetitions.
 `go test ./internal/ocpp/... -count=1`, targeted `go vet` and Git
 whitespace checks passed. No HA add-on or physical charge point was
 started.
+
+## Implementation — on-demand GetCompositeSchedule
+
+FTW's local diagnostic endpoint now requests a 60-second ampere
+schedule for OCPP 1.6J connector 1 or 2. It returns the charger
+confirmation separately from the most recent explicit outlet
+profile recorded as accepted on the same socket before the
+query. A normal rejected confirmation is retained. The API does
+not infer applied current or change charging control. See the
+[API instructions](ocpp.md#read-an-outlets-reported-schedule).
+
+The existing loopback simulator now invokes the production read
+path. It checks both outlet orders and both stack-replacement
+models, including a deliberate divergence where an accepted
+nonzero profile is displaced and the charger reports the old 0 A
+default. The test also checks a normal rejected schedule before
+the fixture has profiles. An HTTP test verifies routing and
+keeps the accepted command distinct from the OCPP verdict.
+The focused profile and composite tests passed 20 repetitions
+on Windows. The wider Windows build cannot compile the project's
+existing Linux-specific native-update code. This branch's Linux
+workflow runs the repository checks without starting the add-on.
+No physical charger, Home Assistant add-on or live controller
+was operated by these tests.
