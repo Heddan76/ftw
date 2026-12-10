@@ -123,6 +123,15 @@ func readTestCompositeLimit(t *testing.T, srv *Server, connector int) float64 {
 }
 
 func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
+	testOCPP16ProfileReplacementOnTwoOutlets(t, false)
+}
+
+func TestOCPP16DistinctStackProfileReplacementOnTwoOutlets(t *testing.T) {
+	testOCPP16ProfileReplacementOnTwoOutlets(t, true)
+}
+
+func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, distinctStacks bool) {
+	t.Helper()
 	for _, model := range []struct {
 		name  string
 		whole bool
@@ -149,6 +158,22 @@ func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
 				}
 				set := func(outlet int, amps int) {
 					t.Helper()
+					if distinctStacks {
+						// Exercise the real encoder and reply handling with a
+						// test-only stack choice. Keep the profile ID per outlet.
+						target := outletProfile(outlet)
+						target.stackLevel += outlet - 1
+						alias, err := srv.sockets.currentID("garage")
+						if err != nil {
+							t.Fatal(err)
+						}
+						reply, err := srv.attemptLimit(context.Background(), "garage", alias, float64(amps), nil, target)
+						if err != nil || !reply.accepted {
+							t.Fatalf("connector %d stack %d limit %d A: reply=%+v, err=%v",
+								outlet, target.stackLevel, amps, reply, err)
+						}
+						return
+					}
 					name := fmt.Sprintf("garage:%d", outlet)
 					err := srv.Command(context.Background(), name, mustPayload(t, map[string]any{
 						"action": "ev_set_current", "power_w": amps * 690, "voltage": 230, "site_phases": 3,
@@ -175,7 +200,7 @@ func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
 				check(first, 16)
 				check(second, 0)
 				set(second, 10)
-				if model.whole {
+				if model.whole && !distinctStacks {
 					check(first, 0)
 				} else {
 					check(first, 16)
@@ -185,10 +210,15 @@ func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
 				// Replace the first outlet's old ID and inspect both outlets.
 				set(first, 12)
 				check(first, 12)
-				if model.whole {
+				if model.whole && !distinctStacks {
 					check(second, 0)
 				} else {
 					check(second, 10)
+				}
+				if distinctStacks {
+					set(second, 8)
+					check(first, 12)
+					check(second, 8)
 				}
 			})
 		}

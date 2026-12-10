@@ -244,3 +244,38 @@ reconnect and the initial identity-probe cases. The full
 `go vet ./internal/ocpp/...` passed. No add-on, production controller
 or physical charger was started. Profile arbitration remains a
 separate investigation.
+
+## Follow-up — distinct stack levels for the two outlets
+
+The [distinct-stack wire test](../go/internal/ocpp/conformance_study_test.go)
+retains profile IDs 2 and 3 and sets stack levels 1 and 2 for
+connectors 1 and 2, respectively. It passes those targets through
+FTW's existing OCPP 1.6J encoder and reply handling. The stack
+override exists only in the test. The normal control path still
+uses stack level 1 for both outlets.
+
+The peer starts with the same connector-0, stack-0 zero default as
+the same-stack test. In both send orders and with both replacement
+scopes (connector-wide and station-wide), the peer acknowledged
+every profile. The two connector composites were checked over
+OCPP after each write. Values below are given in send order.
+
+| Step | First outlet | Second outlet |
+|---|---:|---:|
+| Initial defaults | 0 A | 0 A |
+| Write first outlet | 16 A | 0 A |
+| Write second outlet | 16 A | 10 A |
+| Update first outlet | 12 A | 10 A |
+| Update second outlet | 12 A | 8 A |
+
+Distinct stack levels avoided displacement in the simulated
+station-wide replacement model. The same-stack control still
+reproduces displacement. This validates the proposed separation
+against both simulated replacement models. CC2's firmware behavior
+and ability to accept stack level 2 remain unverified. In particular,
+a live design would need evidence for the charger's supported stack
+levels, profile capacity and effective schedules on both connectors.
+
+Both targeted tests passed 20 repetitions, the full OCPP package
+suite passed, and targeted Go vet passed. No HA add-on, production
+controller or physical charge point was started.
