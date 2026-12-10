@@ -1,0 +1,239 @@
+package ocpp
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	ocpp16 "github.com/lorenzodonini/ocpp-go/ocpp1.6"
+	"github.com/lorenzodonini/ocpp-go/ocpp1.6/core"
+	"github.com/lorenzodonini/ocpp-go/ocpp1.6/smartcharging"
+	"github.com/lorenzodonini/ocpp-go/ocpp1.6/types"
+
+	"github.com/srcfl/ftw/go/internal/telemetry"
+)
+
+// profileReplacementPeer models two possible scopes for replacement of a
+// same-purpose, same-stack default. It models only constant relative amp
+// defaults and is not an implementation of CC2 firmware.
+type profileReplacementPeer struct {
+	mu                   sync.Mutex
+	replaceAcrossOutlets bool
+	profiles             map[int]*smartcharging.SetChargingProfileRequest
+}
+
+func (p *profileReplacementPeer) OnSetChargingProfile(req *smartcharging.SetChargingProfileRequest) (*smartcharging.SetChargingProfileConfirmation, error) {
+	profile := req.ChargingProfile
+	if profile == nil || profile.ChargingSchedule == nil ||
+		profile.ChargingProfilePurpose != types.ChargingProfilePurposeTxDefaultProfile ||
+		profile.ChargingProfileKind != types.ChargingProfileKindRelative {
+		return smartcharging.NewSetChargingProfileConfirmation(smartcharging.ChargingProfileStatusRejected), nil
+	}
+	schedule := profile.ChargingSchedule
+	periods := schedule.ChargingSchedulePeriod
+	if schedule.ChargingRateUnit != types.ChargingRateUnitAmperes ||
+		len(periods) != 1 || periods[0].StartPeriod != 0 {
+		return smartcharging.NewSetChargingProfileConfirmation(smartcharging.ChargingProfileStatusRejected), nil
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, previous := range p.profiles {
+		sameScope := p.replaceAcrossOutlets || previous.ConnectorId == req.ConnectorId
+		if sameScope && previous.ChargingProfile.StackLevel == profile.StackLevel {
+			delete(p.profiles, id)
+		}
+	}
+	p.profiles[profile.ChargingProfileId] = req
+	return smartcharging.NewSetChargingProfileConfirmation(smartcharging.ChargingProfileStatusAccepted), nil
+}
+
+func (p *profileReplacementPeer) OnClearChargingProfile(*smartcharging.ClearChargingProfileRequest) (*smartcharging.ClearChargingProfileConfirmation, error) {
+	return nil, fmt.Errorf("clear charging profile is outside this fixture")
+}
+
+func (p *profileReplacementPeer) OnGetCompositeSchedule(req *smartcharging.GetCompositeScheduleRequest) (*smartcharging.GetCompositeScheduleConfirmation, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var selected *types.ChargingProfile
+	for _, installed := range p.profiles {
+		if installed.ConnectorId != 0 && installed.ConnectorId != req.ConnectorId {
+			continue
+		}
+		candidate := installed.ChargingProfile
+		if selected == nil || candidate.StackLevel > selected.StackLevel {
+			selected = candidate
+		}
+	}
+	if selected == nil || req.ConnectorId < 1 || req.ConnectorId > 2 ||
+		req.ChargingRateUnit != types.ChargingRateUnitAmperes {
+		return smartcharging.NewGetCompositeScheduleConfirmation(smartcharging.GetCompositeScheduleStatusRejected), nil
+	}
+	conf := smartcharging.NewGetCompositeScheduleConfirmation(smartcharging.GetCompositeScheduleStatusAccepted)
+	conf.ConnectorId = &req.ConnectorId
+	conf.ScheduleStart = types.NewDateTime(time.Now())
+	conf.ChargingSchedule = types.NewChargingSchedule(types.ChargingRateUnitAmperes, selected.ChargingSchedule.ChargingSchedulePeriod...)
+	conf.ChargingSchedule.Duration = &req.Duration
+	return conf, nil
+}
+
+func readTestCompositeLimit(t *testing.T, srv *Server, connector int) float64 {
+	t.Helper()
+	alias, err := srv.sockets.currentID("garage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type reply struct {
+		conf *smartcharging.GetCompositeScheduleConfirmation
+		err  error
+	}
+	replies := make(chan reply, 1)
+	const duration = 60
+	err = srv.cs.GetCompositeSchedule(alias, func(conf *smartcharging.GetCompositeScheduleConfirmation, err error) {
+		replies <- reply{conf, err}
+	}, connector, duration, func(req *smartcharging.GetCompositeScheduleRequest) {
+		req.ChargingRateUnit = types.ChargingRateUnitAmperes
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-replies:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		conf := result.conf
+		if conf == nil || conf.Status != smartcharging.GetCompositeScheduleStatusAccepted ||
+			conf.ConnectorId == nil || *conf.ConnectorId != connector || conf.ScheduleStart == nil {
+			t.Fatalf("unexpected composite response for connector %d: %+v", connector, conf)
+		}
+		schedule := conf.ChargingSchedule
+		if schedule == nil || schedule.ChargingRateUnit != types.ChargingRateUnitAmperes ||
+			schedule.Duration == nil || *schedule.Duration != duration ||
+			len(schedule.ChargingSchedulePeriod) != 1 || schedule.ChargingSchedulePeriod[0].StartPeriod != 0 {
+			t.Fatalf("unexpected composite schedule for connector %d: %+v", connector, schedule)
+		}
+		return schedule.ChargingSchedulePeriod[0].Limit
+	case <-time.After(2 * time.Second):
+		t.Fatalf("no composite schedule for connector %d", connector)
+		return 0
+	}
+}
+
+func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
+	for _, model := range []struct {
+		name  string
+		whole bool
+	}{
+		{name: "connector_scope"},
+		{name: "station_scope", whole: true},
+	} {
+		for _, first := range []int{1, 2} {
+			second := 3 - first
+			t.Run(fmt.Sprintf("%s/%d_then_%d", model.name, first, second), func(t *testing.T) {
+				port, srv := startServer(t, telemetry.NewStore(), "garage:1", "garage:2")
+				peer := &profileReplacementPeer{
+					replaceAcrossOutlets: model.whole,
+					profiles:             make(map[int]*smartcharging.SetChargingProfileRequest),
+				}
+				cp, _, err := dialChargePoint16(t, wsURL(port), "garage", nil, func(cp ocpp16.ChargePoint) {
+					cp.SetSmartChargingHandler(peer)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := cp.BootNotification("Simulated peer", "Synthetic"); err != nil {
+					t.Fatal(err)
+				}
+				set := func(outlet int, amps int) {
+					t.Helper()
+					name := fmt.Sprintf("garage:%d", outlet)
+					err := srv.Command(context.Background(), name, mustPayload(t, map[string]any{
+						"action": "ev_set_current", "power_w": amps * 690, "voltage": 230, "site_phases": 3,
+					}))
+					if err != nil {
+						t.Fatalf("connector %d rejected %d A: %v", outlet, amps, err)
+					}
+				}
+				check := func(outlet int, want float64) {
+					t.Helper()
+					if got := readTestCompositeLimit(t, srv, outlet); got != want {
+						t.Fatalf("connector %d composite limit = %g A, want %g A", outlet, got, want)
+					}
+				}
+
+				// Leave a lower-stack zero default in place to expose what a
+				// displaced outlet profile falls back to.
+				if err := srv.Command(context.Background(), "garage", mustPayload(t, map[string]any{"action": "ev_pause"})); err != nil {
+					t.Fatal(err)
+				}
+				check(first, 0)
+				check(second, 0)
+				set(first, 16)
+				check(first, 16)
+				check(second, 0)
+				set(second, 10)
+				if model.whole {
+					check(first, 0)
+				} else {
+					check(first, 16)
+				}
+				check(second, 10)
+
+				// Replace the first outlet's old ID and inspect both outlets.
+				set(first, 12)
+				check(first, 12)
+				if model.whole {
+					check(second, 0)
+				} else {
+					check(second, 10)
+				}
+			})
+		}
+	}
+}
+
+// This reproducer asserts the current deviation, not an OCA pass. A
+// production fix should invert the final expectation.
+func TestOCPP16AcceptedRegistrationReconnectStillTriggersBoot(t *testing.T) {
+	port, srv := startServer(t, telemetry.NewStore(), "garage")
+	h := srv.Handler()
+	h.mu.Lock()
+	// Leave ample time for the peer's voluntary cold boot.
+	h.identityProbeTiming = identityProbeTiming{time.Hour, time.Second, time.Minute}
+	h.mu.Unlock()
+
+	cp, disconnect, err := dialChargePoint16(t, wsURL(port), "garage", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot, err := cp.BootNotification("Simulated peer", "Synthetic")
+	if err != nil || boot == nil || boot.Status != core.RegistrationStatusAccepted {
+		t.Fatalf("initial boot was not accepted: %+v, %v", boot, err)
+	}
+	disconnect()
+	awaitIdentityCondition(t, func() bool { return !h.IsOnline("garage") })
+	h.mu.Lock()
+	h.identityProbeTiming = identityProbeTiming{time.Millisecond, time.Second, time.Minute}
+	h.mu.Unlock()
+
+	requests := make(chan string, 10)
+	// Same logical charge point, new transport, no station reboot and no
+	// second BootNotification. The callback only acknowledges the trigger.
+	_, _, err = dialChargePoint16(t, wsURL(port), "garage", nil, func(cp ocpp16.ChargePoint) {
+		cp.SetRemoteTriggerHandler(bootTrigger16{requested: requests})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-requests:
+		if got != core.BootNotificationFeatureName {
+			t.Fatalf("unexpected trigger %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("baseline no longer reproduces the boot trigger after accepted registration")
+	}
+}

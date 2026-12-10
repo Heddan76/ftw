@@ -164,7 +164,7 @@ tests on loopback with no household endpoint.
    use its matching transaction ID and observe the subsequent stop.
    Keep zero-current pausing as its own test.
 
-## Verification performed
+## Verification performed in the study
 
 - Go 1.26.0 on Windows: `go test ./internal/ocpp/... -count=1`,
   `go test github.com/lorenzodonini/ocpp-go/ocppj -count=1` and
@@ -175,3 +175,47 @@ tests on loopback with no household endpoint.
   schemas. No new protocol tests, production code, device commands,
   private traces, or physical validation were included. The report
   stops here for review.
+
+## Follow-up — simulated profile replacement and reconnect
+
+The [OCPP 1.6J reproductions](../go/internal/ocpp/conformance_study_test.go)
+use the existing FTW central-system server and `ocpp-go` charge-point
+peer over a loopback WebSocket. The peer implements a deliberately
+limited profile store for constant relative ampere defaults. FTW's
+normal command path sends each profile, and the test harness reads the
+peer's result using `GetCompositeSchedule` over the same connection.
+This does not add a production composite-schedule feature. Neither
+model establishes which behavior the CC2 firmware implements.
+
+Each run seeds a connector-0 zero default, sends 16 A to the first
+outlet and 10 A to the second, then updates the first outlet to 12 A.
+Both connector orders are exercised. All profile writes receive
+`Accepted`.
+
+| Replacement scope in the simulated peer | Limits after both stack-1 profiles, first/second | Limits after updating the first outlet, first/second |
+|---|---|---|
+| Per connector | 16 A / 10 A | 12 A / 10 A |
+| Across the station | 0 A / 10 A | 12 A / 0 A |
+
+The station-scope model reproduces an accepted offer disappearing from
+one outlet after a write to the other, exposing the earlier zero
+default. The connector-scope model preserves both offers. The order
+reversal makes the distinguishing observation independent of a
+particular outlet. Confirming the same mechanism on a CC2 would
+require time-aligned requests, per-outlet composite schedules and
+measured current. The simulator contains no active transaction,
+external balancing, or physical current model.
+
+The reconnect reproducer records an explicit `Accepted`
+`BootNotification.conf`, closes only the WebSocket, and reconnects
+the same logical charge point without sending a second boot. It
+observes FTW send `TriggerMessage(BootNotification)`, reproducing
+the behavior identified against errata §3.40. The test passes when
+the deviation is reproduced. A subsequent production correction
+should invert that assertion. No registration or profile control
+logic was changed.
+
+The targeted tests passed 20 consecutive invocations. The full OCPP
+package suite and targeted Go vet passed using a workspace-local
+Go build cache after the shared cache returned an access error.
+No Home Assistant add-on or physical charge point was started.
