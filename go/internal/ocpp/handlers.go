@@ -148,6 +148,8 @@ type chargerState struct {
 	// answered, false = telemetry only, true = accepts charging profiles.
 	featureProfiles string
 	steerable       *bool
+	// Only a positive OCPP 1.6 capability answer enables the second stack.
+	supportsSecondOutletStack bool
 	// needs is the last NotifyEVChargingNeeds this charger's car reported
 	// (2.0.1 only), nil until one arrives. Kept after the session ends so
 	// the UI can show what the last car asked for.
@@ -608,6 +610,7 @@ func (h *Handler) OnConnect(id string) {
 	s.bootLimitPending = false
 	s.featureProfiles = ""
 	s.steerable = nil
+	s.supportsSecondOutletStack = false
 	h.cancelIdentityProbeLocked(s)
 	s.identityProbeAttempts = 0
 	h.scheduleIdentityProbeLocked(id, s)

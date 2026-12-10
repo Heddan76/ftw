@@ -18,6 +18,7 @@ package ocpp
 
 import (
 	"log/slog"
+	"strconv"
 	"strings"
 
 	ocpp16 "github.com/lorenzodonini/ocpp-go/ocpp1.6"
@@ -38,7 +39,9 @@ func profilesIncludeSmartCharging(csv string) bool {
 	return false
 }
 
-// probeFeatureProfiles16 asks a 1.6 charge point for its feature profiles.
+const maxStackLevelKey16 = "ChargeProfileMaxStackLevel"
+
+// probeFeatureProfiles16 asks for the 1.6 feature profiles and stack limit.
 // Async: the library delivers the confirmation on its own goroutine.
 func probeFeatureProfiles16(cs ocpp16.CentralSystem, h *Handler, id string, sockets *socketSessions) {
 	alias, err := sockets.currentID(id)
@@ -54,18 +57,34 @@ func probeFeatureProfiles16(cs ocpp16.CentralSystem, h *Handler, id string, sock
 					"charger", id, "err", err)
 				return false, nil
 			}
+			var profiles *string
+			maxStack := 0
 			for _, kv := range conf.ConfigurationKey {
-				if kv.Key == "SupportedFeatureProfiles" && kv.Value != nil {
-					h.setControlCapability(id, *kv.Value, profilesIncludeSmartCharging(*kv.Value))
-					return true, nil
+				if kv.Value == nil {
+					continue
 				}
+				switch kv.Key {
+				case "SupportedFeatureProfiles":
+					profiles = kv.Value
+				case maxStackLevelKey16:
+					if value, err := strconv.Atoi(strings.TrimSpace(*kv.Value)); err == nil {
+						maxStack = value
+					}
+				}
+			}
+			h.mu.Lock()
+			h.chargersLocked(id).supportsSecondOutletStack = maxStack >= secondOutletStackLevel
+			h.mu.Unlock()
+			if profiles != nil {
+				h.setControlCapability(id, *profiles, profilesIncludeSmartCharging(*profiles))
+				return true, nil
 			}
 			slog.Info("ocpp: charger answered GetConfiguration without SupportedFeatureProfiles — control capability stays unknown",
 				"charger", id)
 
 			return true, nil
 		})
-	}, []string{"SupportedFeatureProfiles"})
+	}, []string{"SupportedFeatureProfiles", maxStackLevelKey16})
 	if err != nil {
 		// The request never left, so no callback will clear the marker.
 		h.probeFinished(id)

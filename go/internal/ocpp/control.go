@@ -101,11 +101,22 @@ func chargerProfile(connector int) profileTarget {
 	return profileTarget{connector: connector, profileID: ftwProfileID, scheduleID: ftwScheduleID, stackLevel: ftwStackLevel}
 }
 
+const secondOutletStackLevel = ftwOutletStackLevel + 1
+
 // outletProfile is one named outlet's own limit. Each outlet gets its own id:
 // on 1.6 a profile with an id already installed replaces it whatever its
 // connector, so a shared id would let one outlet's limit erase the other's.
-func outletProfile(connector int) profileTarget {
-	return profileTarget{connector: connector, profileID: ftwProfileID + connector, scheduleID: ftwScheduleID + connector, stackLevel: ftwOutletStackLevel}
+func (h *Handler) outletProfile(id string, connector int) profileTarget {
+	target := profileTarget{connector: connector, profileID: ftwProfileID + connector, scheduleID: ftwScheduleID + connector, stackLevel: ftwOutletStackLevel}
+	if connector == 2 {
+		h.mu.Lock()
+		state := h.chargers[id]
+		if state != nil && state.version == Version16 && state.supportsSecondOutletStack {
+			target.stackLevel = secondOutletStackLevel
+		}
+		h.mu.Unlock()
+	}
+	return target
 }
 
 // The profile is Relative, not Absolute.
@@ -271,7 +282,7 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	}
 	target := chargerProfile(allConnectors)
 	if connector > 0 {
-		target = outletProfile(connector)
+		target = s.handler.outletProfile(id, connector)
 	}
 	r, err := s.attemptLimit(ctx, id, alias, amps, numberPhases, target)
 	if err != nil {

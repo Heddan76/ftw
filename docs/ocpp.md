@@ -445,9 +445,14 @@ loadpoints:
 What changes when the outlets are named:
 
 - Each outlet gets its own `TxDefaultProfile` on its own connector (EVSE on
-  2.0.1), with a profile id of its own (connector + 1) so one outlet's limit
-  never replaces the other's, and stack level 1 so it wins over a connector-0
-  profile left from before. A refusal is an error; there is nothing to retry.
+  2.0.1), with a distinct ID (connector + 1). On OCPP 1.6J, FTW uses stack 1
+  for outlet 1 and stack 2 for outlet 2 when the station reports
+  `ChargeProfileMaxStackLevel` of at least 2 through `GetConfiguration`.
+  Both outlets use stack 1 until that capability is confirmed, or if it
+  is missing, invalid or below 2. A charger that replaces same-stack
+  defaults station-wide may still displace the other outlet in that
+  fallback. FTW rechecks the capability on reconnect. An explicitly
+  refused outlet profile is reported as an error without a retry.
 - Each outlet reports its own EV reading under its name. A car on an outlet no
   entry names still counts against the site, under the plain charger id, so
   dispatch never misses it.

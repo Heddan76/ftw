@@ -34,6 +34,7 @@ func TestProfilesIncludeSmartCharging(t *testing.T) {
 type capabilityCP struct {
 	mu       sync.Mutex
 	profiles string
+	maxStack string
 	omitKey  bool
 	asked    int
 }
@@ -45,10 +46,16 @@ func (c *capabilityCP) OnGetConfiguration(req *core.GetConfigurationRequest) (*c
 	if c.omitKey {
 		return core.NewGetConfigurationConfirmation(nil), nil
 	}
-	v := c.profiles
-	return core.NewGetConfigurationConfirmation([]core.ConfigurationKey{
-		{Key: "SupportedFeatureProfiles", Readonly: true, Value: &v},
-	}), nil
+	var keys []core.ConfigurationKey
+	for _, key := range req.Key {
+		switch {
+		case key == "SupportedFeatureProfiles":
+			keys = append(keys, core.ConfigurationKey{Key: key, Readonly: true, Value: &c.profiles})
+		case key == maxStackLevelKey16 && c.maxStack != "":
+			keys = append(keys, core.ConfigurationKey{Key: key, Readonly: true, Value: &c.maxStack})
+		}
+	}
+	return core.NewGetConfigurationConfirmation(keys), nil
 }
 
 func (c *capabilityCP) askedCount() int {

@@ -279,3 +279,36 @@ levels, profile capacity and effective schedules on both connectors.
 Both targeted tests passed 20 repetitions, the full OCPP package
 suite passed, and targeted Go vet passed. No HA add-on, production
 controller or physical charge point was started.
+
+## Implementation — stack selection from charger capability
+
+FTW now requests `ChargeProfileMaxStackLevel` alongside
+`SupportedFeatureProfiles` on OCPP 1.6J (edition 2 §9.4.1).
+A numeric maximum of at least 2 enables stack 2 for connector 2.
+Connector 1 stays on stack 1. Profile IDs stay 2 and 3, so a new
+order replaces the previous profile ID for the same outlet.
+The capability belongs to the current connection and is requested
+again on reconnect. Both outlets use the existing stack-1 behavior
+while the probe is pending or when support is missing, malformed
+or below 2. That fallback still allows displacement in the simulated
+station-wide replacement model. A rejected profile remains an error.
+FTW does not automatically retry on another stack or clear other
+profiles. OCPP 2.0.1 and the station-wide profile keep their existing
+stack selection.
+
+The updated loopback test drives the normal FTW command path after
+the simulated charge point reports its capability. Both outlet
+orders preserve both profiles with reported maximum 2, for both
+replacement scopes. At maximum 1 the peer refuses any stack over 1
+and the test verifies that FTW sends only stack 1 and preserves the
+existing outcome for each replacement scope. Missing and malformed
+capability values follow the same fallback. A separate reconnect
+test switches from reported support to an answer without the limit
+and verifies the old capability is discarded. The simulator does not
+establish which capability the physical CC2 reports or whether it
+implements the modeled profile replacement rules.
+
+The targeted profile and reconnect tests passed 20 repetitions.
+`go test ./internal/ocpp/... -count=1`, targeted `go vet` and Git
+whitespace checks passed. No HA add-on or physical charge point was
+started.

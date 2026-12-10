@@ -106,7 +106,7 @@ func TestOldSocketAcceptedCommandCannotAcknowledgeReplacement(t *testing.T) {
 func TestReconnectProbesCapabilitiesAgain(t *testing.T) {
 	port, srv := startServer(t, telemetry.NewStore(), "garage")
 	first, stopFirst, err := dialChargePoint16(t, wsURL(port), "garage", nil, func(cp ocpp16.ChargePoint) {
-		cp.SetCoreHandler(&capabilityCP{profiles: "Core,SmartCharging"})
+		cp.SetCoreHandler(&capabilityCP{profiles: "Core,SmartCharging", maxStack: "2"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -117,11 +117,18 @@ func TestReconnectProbesCapabilitiesAgain(t *testing.T) {
 	if view := waitSteerable(t, srv, "garage"); view.Steerable == nil || !*view.Steerable {
 		t.Fatal("first capabilities missing")
 	}
+
+	if got := srv.Handler().outletProfile("garage", 2).stackLevel; got != 2 {
+		t.Fatalf("first connection stack level = %d, want 2", got)
+	}
 	stopFirst()
 	awaitIdentityCondition(t, func() bool { return !srv.Handler().IsOnline("garage") })
 	next := &capabilityCP{profiles: "Core"}
 	connectCapabilityCP(t, port, "garage", next)
 	if view := waitSteerable(t, srv, "garage"); view.Steerable == nil || *view.Steerable || view.FeatureProfiles != "Core" {
 		t.Fatalf("replacement retained old capabilities: %+v", view)
+	}
+	if got := srv.Handler().outletProfile("garage", 2).stackLevel; got != 1 {
+		t.Fatalf("replacement retained old stack support: got %d, want 1", got)
 	}
 }

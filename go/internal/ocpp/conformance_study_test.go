@@ -21,12 +21,13 @@ import (
 type profileReplacementPeer struct {
 	mu                   sync.Mutex
 	replaceAcrossOutlets bool
+	maxStack             int
 	profiles             map[int]*smartcharging.SetChargingProfileRequest
 }
 
 func (p *profileReplacementPeer) OnSetChargingProfile(req *smartcharging.SetChargingProfileRequest) (*smartcharging.SetChargingProfileConfirmation, error) {
 	profile := req.ChargingProfile
-	if profile == nil || profile.ChargingSchedule == nil ||
+	if profile == nil || profile.ChargingSchedule == nil || profile.StackLevel > p.maxStack ||
 		profile.ChargingProfilePurpose != types.ChargingProfilePurposeTxDefaultProfile ||
 		profile.ChargingProfileKind != types.ChargingProfileKindRelative {
 		return smartcharging.NewSetChargingProfileConfirmation(smartcharging.ChargingProfileStatusRejected), nil
@@ -123,14 +124,25 @@ func readTestCompositeLimit(t *testing.T, srv *Server, connector int) float64 {
 }
 
 func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
-	testOCPP16ProfileReplacementOnTwoOutlets(t, false)
+	testOCPP16ProfileReplacementOnTwoOutlets(t, "1", 1, false)
 }
 
 func TestOCPP16DistinctStackProfileReplacementOnTwoOutlets(t *testing.T) {
-	testOCPP16ProfileReplacementOnTwoOutlets(t, true)
+	testOCPP16ProfileReplacementOnTwoOutlets(t, "2", 2, true)
 }
 
-func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, distinctStacks bool) {
+func TestOCPP16UnreportedStackLevelKeepsExistingOutletStack(t *testing.T) {
+	for _, report := range []struct{ name, value string }{
+		{"missing", ""},
+		{"malformed", "unknown"},
+	} {
+		t.Run(report.name, func(t *testing.T) {
+			testOCPP16ProfileReplacementOnTwoOutlets(t, report.value, 1, false)
+		})
+	}
+}
+
+func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, reportedMax string, maxStack int, distinctStacks bool) {
 	t.Helper()
 	for _, model := range []struct {
 		name  string
@@ -145,9 +157,11 @@ func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, distinctStacks bool)
 				port, srv := startServer(t, telemetry.NewStore(), "garage:1", "garage:2")
 				peer := &profileReplacementPeer{
 					replaceAcrossOutlets: model.whole,
+					maxStack:             maxStack,
 					profiles:             make(map[int]*smartcharging.SetChargingProfileRequest),
 				}
 				cp, _, err := dialChargePoint16(t, wsURL(port), "garage", nil, func(cp ocpp16.ChargePoint) {
+					cp.SetCoreHandler(&capabilityCP{profiles: "Core,SmartCharging", maxStack: reportedMax})
 					cp.SetSmartChargingHandler(peer)
 				})
 				if err != nil {
@@ -156,30 +170,27 @@ func testOCPP16ProfileReplacementOnTwoOutlets(t *testing.T, distinctStacks bool)
 				if _, err := cp.BootNotification("Simulated peer", "Synthetic"); err != nil {
 					t.Fatal(err)
 				}
+				if verdict := waitSteerable(t, srv, "garage"); verdict.Steerable == nil || !*verdict.Steerable {
+					t.Fatal("capability probe did not settle")
+				}
 				set := func(outlet int, amps int) {
 					t.Helper()
-					if distinctStacks {
-						// Exercise the real encoder and reply handling with a
-						// test-only stack choice. Keep the profile ID per outlet.
-						target := outletProfile(outlet)
-						target.stackLevel += outlet - 1
-						alias, err := srv.sockets.currentID("garage")
-						if err != nil {
-							t.Fatal(err)
-						}
-						reply, err := srv.attemptLimit(context.Background(), "garage", alias, float64(amps), nil, target)
-						if err != nil || !reply.accepted {
-							t.Fatalf("connector %d stack %d limit %d A: reply=%+v, err=%v",
-								outlet, target.stackLevel, amps, reply, err)
-						}
-						return
-					}
 					name := fmt.Sprintf("garage:%d", outlet)
 					err := srv.Command(context.Background(), name, mustPayload(t, map[string]any{
 						"action": "ev_set_current", "power_w": amps * 690, "voltage": 230, "site_phases": 3,
 					}))
 					if err != nil {
 						t.Fatalf("connector %d rejected %d A: %v", outlet, amps, err)
+					}
+					wantStack := 1
+					if distinctStacks && outlet == 2 {
+						wantStack = 2
+					}
+					peer.mu.Lock()
+					installed := peer.profiles[outlet+1]
+					peer.mu.Unlock()
+					if installed == nil || installed.ConnectorId != outlet || installed.ChargingProfile.StackLevel != wantStack {
+						t.Fatalf("connector %d got profile %+v, want stack %d", outlet, installed, wantStack)
 					}
 				}
 				check := func(outlet int, want float64) {
