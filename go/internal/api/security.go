@@ -309,9 +309,6 @@ func protectedReadPath(path string) bool {
 		"/api/ocpp/chargers":
 		return true
 	}
-	if strings.HasPrefix(path, "/api/ocpp/chargers/") && strings.HasSuffix(path, "/composite-schedule") {
-		return true
-	}
 	if path == "/api/backups" || strings.HasPrefix(path, "/api/backups/") {
 		return true
 	}

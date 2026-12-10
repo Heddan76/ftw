@@ -336,3 +336,8 @@ existing Linux-specific native-update code. This branch's Linux
 workflow runs the repository checks without starting the add-on.
 No physical charger, Home Assistant add-on or live controller
 was operated by these tests.
+
+The first Linux run reached the full Go suite and found a diagnostic
+catalogue classification failure for the initial GET route. The route
+now uses local POST for an explicit charger query and stays out of
+the routine diagnostic GET catalogue. It still only reads the charger.

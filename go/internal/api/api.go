@@ -544,7 +544,7 @@ func (s *Server) routes() {
 	s.handle("GET  /api/logs", Local, s.handleGlobalLogs)
 	s.handle("GET  /api/support/dump", Local, s.handleSupportDump)
 	s.handle("GET  /api/ocpp/chargers", Local, s.handleOCPPChargers)
-	s.handle("GET  /api/ocpp/chargers/{id}/composite-schedule", Local, s.handleOCPPCompositeSchedule)
+	s.handle("POST /api/ocpp/chargers/{id}/composite-schedule", Local, s.handleOCPPCompositeSchedule)
 	s.handle("GET  /api/support/report", Local, s.handleSupportReport)
 	s.handle("POST   /api/drivers/{name}/control", Actuate, s.handleDriverControl)
 	s.handle("DELETE /api/drivers/{name}/control", Actuate, s.handleDriverControlRelease)

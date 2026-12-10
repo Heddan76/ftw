@@ -576,8 +576,8 @@ See [writing-a-driver.md](writing-a-driver.md) for that path.
 From an authenticated local FTW session, request one outlet at a time
 using the station's OCPP identity in the path:
 
-- `GET /api/ocpp/chargers/garage/composite-schedule?connector=1`
-- `GET /api/ocpp/chargers/garage/composite-schedule?connector=2`
+- `POST /api/ocpp/chargers/garage/composite-schedule?connector=1`
+- `POST /api/ocpp/chargers/garage/composite-schedule?connector=2`
 
 The station must be online and adopted, using OCPP 1.6J. Each request
 asks the station for the next 60 seconds in amperes. `reported` is the
@@ -596,6 +596,7 @@ schedule are independent observations. A control update can occur
 between them, and local or transaction restrictions can change the
 returned schedule. Confirm actual current with metering.
 
-Read the two outlets sequentially and use this diagnostic on demand.
+POST makes the on-demand charger request explicit and keeps it out of
+routine GET diagnostics. Read the two outlets sequentially.
 The query does not change or clear charging profiles. It does use
 the charger's OCPP request queue, so avoid continuous polling.

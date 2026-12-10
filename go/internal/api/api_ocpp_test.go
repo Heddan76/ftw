@@ -132,7 +132,7 @@ func TestOCPPCompositeScheduleRoute(t *testing.T) {
 		{"/api/ocpp/chargers/garage/composite-schedule?connector=2", http.StatusOK},
 	} {
 		rr := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, tc.path, nil))
 		if rr.Code != tc.want {
 			t.Fatalf("%s: status = %d, want %d (%s)", tc.path, rr.Code, tc.want, rr.Body.String())
 		}
