@@ -84,46 +84,36 @@ func awaitIdentityCondition(t *testing.T, condition func() bool) {
 	}
 }
 
-func TestReconnectRequestsFreshBootOverBothOCPPProtocols(t *testing.T) {
-	for _, version := range []Version{Version16, Version201} {
-		t.Run(string(version), func(t *testing.T) {
-			p16, p201, srv := startDualServer(t, telemetry.NewStore())
-			h := srv.Handler()
-			h.SetApprovedIDs([]string{"garage"})
-			h.mu.Lock()
-			h.identityProbeTiming = identityProbeTiming{20 * time.Millisecond, time.Second, 100 * time.Millisecond}
-			h.mu.Unlock()
-			port := p16
-			if version == Version201 {
-				port = p201
-			}
-			stop, boot, _ := connectIdentityCharger(t, version, port, false)
-			if err := boot("A"); err != nil {
-				stop()
-				t.Fatal(err)
-			}
-			stop()
-			awaitIdentityCondition(t, func() bool { return !h.IsOnline("garage") })
-			stop, boot, requested := connectIdentityCharger(t, version, port, false)
-			defer stop()
-			select {
-			case got := <-requested:
-				if got != "BootNotification" {
-					t.Fatalf("requested %s", got)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("reconnected charger received no BootNotification trigger")
-			}
-			if _, ok := h.CurrentIdentity("garage"); ok {
-				t.Fatal("Accepted trigger trusted historical hardware")
-			}
-			if err := boot("B"); err != nil {
-				t.Fatal(err)
-			}
-			if got, ok := h.CurrentIdentity("garage"); !ok || got.Serial != "B" {
-				t.Fatalf("fresh Boot identity=%+v %v", got, ok)
-			}
-		})
+func TestOCPP201ReconnectRequestsFreshBoot(t *testing.T) {
+	_, port, srv := startDualServer(t, telemetry.NewStore())
+	h := srv.Handler()
+	h.SetApprovedIDs([]string{"garage"})
+	h.mu.Lock()
+	h.identityProbeTiming = identityProbeTiming{20 * time.Millisecond, time.Second, 100 * time.Millisecond}
+	h.mu.Unlock()
+	stop, boot, _ := connectIdentityCharger(t, Version201, port, false)
+	if err := boot("A"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	awaitIdentityCondition(t, func() bool { return !h.IsOnline("garage") })
+	_, boot, requested := connectIdentityCharger(t, Version201, port, false)
+	select {
+	case got := <-requested:
+		if got != "BootNotification" {
+			t.Fatalf("requested %s", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnected station received no BootNotification trigger")
+	}
+	if _, ok := h.CurrentIdentity("garage"); ok {
+		t.Fatal("Accepted trigger trusted historical hardware")
+	}
+	if err := boot("B"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.CurrentIdentity("garage"); !ok || got.Serial != "B" {
+		t.Fatalf("fresh Boot identity=%+v %v", got, ok)
 	}
 }
 

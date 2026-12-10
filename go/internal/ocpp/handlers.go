@@ -120,8 +120,10 @@ type chargerState struct {
 	serial   string
 	firmware string
 	// identityCurrent is set only by BootNotification on this connection.
-	connectionGeneration  uint64 // process-local socket epoch; never a physical session ID
-	identityCurrent       bool
+	connectionGeneration uint64 // process-local socket epoch; never a physical session ID
+	identityCurrent      bool
+	// An accepted OCPP 1.6 boot stays registered across socket reconnects.
+	bootAccepted16        bool
 	identityProbeTimer    *time.Timer
 	identityProbeEpoch    uint64
 	identityProbeAttempts int
@@ -661,6 +663,7 @@ func (h *Handler) OnBootNotification(id string, req *core.BootNotificationReques
 	s.model = req.ChargePointModel
 	s.serial = serial
 	s.identityCurrent = true
+	s.bootAccepted16 = true
 	h.cancelIdentityProbeLocked(s)
 	s.firmware = req.FirmwareVersion
 	h.mu.Unlock()

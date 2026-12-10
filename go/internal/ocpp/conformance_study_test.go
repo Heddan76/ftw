@@ -195,9 +195,7 @@ func TestOCPP16SameStackProfileReplacementOnTwoOutlets(t *testing.T) {
 	}
 }
 
-// This reproducer asserts the current deviation, not an OCA pass. A
-// production fix should invert the final expectation.
-func TestOCPP16AcceptedRegistrationReconnectStillTriggersBoot(t *testing.T) {
+func TestOCPP16AcceptedRegistrationReconnectDoesNotTriggerBoot(t *testing.T) {
 	port, srv := startServer(t, telemetry.NewStore(), "garage")
 	h := srv.Handler()
 	h.mu.Lock()
@@ -209,7 +207,9 @@ func TestOCPP16AcceptedRegistrationReconnectStillTriggersBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot, err := cp.BootNotification("Simulated peer", "Synthetic")
+	boot, err := cp.BootNotification("Simulated peer", "Synthetic", func(req *core.BootNotificationRequest) {
+		req.ChargePointSerialNumber = "initial"
+	})
 	if err != nil || boot == nil || boot.Status != core.RegistrationStatusAccepted {
 		t.Fatalf("initial boot was not accepted: %+v, %v", boot, err)
 	}
@@ -220,20 +220,36 @@ func TestOCPP16AcceptedRegistrationReconnectStillTriggersBoot(t *testing.T) {
 	h.mu.Unlock()
 
 	requests := make(chan string, 10)
-	// Same logical charge point, new transport, no station reboot and no
-	// second BootNotification. The callback only acknowledges the trigger.
-	_, _, err = dialChargePoint16(t, wsURL(port), "garage", nil, func(cp ocpp16.ChargePoint) {
+	// Same logical charge point, new transport, and no new boot.
+	cp, _, err = dialChargePoint16(t, wsURL(port), "garage", nil, func(cp ocpp16.ChargePoint) {
 		cp.SetRemoteTriggerHandler(bootTrigger16{requested: requests})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	awaitIdentityCondition(t, func() bool { return h.IsOnline("garage") })
+	h.mu.Lock()
+	probeScheduled := h.chargers["garage"].identityProbeTimer != nil
+	h.mu.Unlock()
+	if probeScheduled {
+		t.Error("reconnect scheduled a boot trigger after registration")
+	}
+	if _, ok := h.CurrentIdentity("garage"); ok {
+		t.Fatal("reconnect trusted historical hardware identity")
+	}
 	select {
 	case got := <-requests:
-		if got != core.BootNotificationFeatureName {
-			t.Fatalf("unexpected trigger %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("baseline no longer reproduces the boot trigger after accepted registration")
+		t.Fatalf("reconnect sent unexpected trigger %q", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	boot, err = cp.BootNotification("Simulated peer", "Synthetic", func(req *core.BootNotificationRequest) {
+		req.ChargePointSerialNumber = "fresh"
+	})
+	if err != nil || boot == nil || boot.Status != core.RegistrationStatusAccepted {
+		t.Fatalf("voluntary boot was not accepted: %+v, %v", boot, err)
+	}
+	if got, ok := h.CurrentIdentity("garage"); !ok || got.Serial != "fresh" {
+		t.Fatalf("voluntary boot identity = %+v, %v", got, ok)
 	}
 }

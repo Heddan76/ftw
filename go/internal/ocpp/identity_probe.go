@@ -24,7 +24,7 @@ var errIdentityProbeUnsupported = errors.New("BootNotification trigger is not su
 // serial establishes identity; only a fresh BootNotification does that.
 func (h *Handler) scheduleIdentityProbeLocked(id string, s *chargerState) {
 	if h.identityProbeStopped || h.identityProbe == nil || !h.adoptedLocked(id) || !s.online ||
-		s.identityCurrent || s.identityProbeTimer != nil || s.identityProbeAttempts >= maxIdentityProbeAttempts {
+		s.identityCurrent || s.bootTriggerBlocked() || s.identityProbeTimer != nil || s.identityProbeAttempts >= maxIdentityProbeAttempts {
 		return
 	}
 	delay := h.identityProbeTiming.grace
@@ -34,6 +34,11 @@ func (h *Handler) scheduleIdentityProbeLocked(id string, s *chargerState) {
 	s.identityProbeEpoch++
 	epoch := s.identityProbeEpoch
 	s.identityProbeTimer = time.AfterFunc(delay, func() { h.requestIdentity(id, epoch) })
+}
+
+func (s *chargerState) bootTriggerBlocked() bool {
+	// OCPP 1.6 errata §3.40 forbids another boot trigger after registration.
+	return s.version == Version16 && s.bootAccepted16
 }
 
 func (h *Handler) cancelIdentityProbeLocked(s *chargerState) {
@@ -52,7 +57,7 @@ func (h *Handler) requestIdentity(id string, epoch uint64) {
 		return
 	}
 	s.identityProbeTimer = nil
-	if h.identityProbeStopped || !h.adoptedLocked(id) || !s.online || s.identityCurrent {
+	if h.identityProbeStopped || !h.adoptedLocked(id) || !s.online || s.identityCurrent || s.bootTriggerBlocked() {
 		h.mu.Unlock()
 		return
 	}
@@ -117,6 +122,16 @@ func (s *Server) requestBootNotification(id string, version Version, done func(e
 			}
 			done(fmt.Errorf("BootNotification trigger rejected: %v", reply))
 		}, remotecontrol.MessageTriggerBootNotification)
+	}
+	// A timer can release the handler mutex just before a voluntary boot
+	// cancels it. Recheck after resolving the socket so a stale timer
+	// cannot enqueue a request on a registered charger's new connection.
+	s.handler.mu.Lock()
+	state := s.handler.chargers[id]
+	accepted := state != nil && state.bootAccepted16
+	s.handler.mu.Unlock()
+	if accepted {
+		return nil
 	}
 	return s.cs.TriggerMessage(alias, func(reply *remotetrigger.TriggerMessageConfirmation, err error) {
 		if err != nil {

@@ -48,7 +48,7 @@ reviewed evidence establishes the cause of the CC2's failed start.
   [Test plans](https://openchargealliance.org/wp-content/uploads/2026/07/02.-Test-Procedure-Test-Plans_OCPP16_v2.4.1_final.pdf)
   [Test cases](https://openchargealliance.org/wp-content/uploads/2026/03/CompliancyTestTool-TestCaseDocument.pdf).
 
-## Evidence matrix
+## Baseline evidence matrix
 
 FTW references are relative to this repository. Library references are to
 [ocpp-go v0.19.0](https://github.com/lorenzodonini/ocpp-go/tree/v0.19.0),
@@ -176,7 +176,7 @@ tests on loopback with no household endpoint.
   private traces, or physical validation were included. The report
   stops here for review.
 
-## Follow-up — simulated profile replacement and reconnect
+## Follow-up — simulated profile replacement and baseline reconnect
 
 The [OCPP 1.6J reproductions](../go/internal/ocpp/conformance_study_test.go)
 use the existing FTW central-system server and `ocpp-go` charge-point
@@ -219,3 +219,28 @@ The targeted tests passed 20 consecutive invocations. The full OCPP
 package suite and targeted Go vet passed using a workspace-local
 Go build cache after the shared cache returned an access error.
 No Home Assistant add-on or physical charge point was started.
+
+## Fix — OCPP 1.6J reconnect after accepted registration
+
+The CSMS now remembers that it accepted an OCPP 1.6J boot for a charge
+point for the lifetime of the running Core process. That registration
+blocks the identity probe across WebSocket reconnects in accordance
+with general errata §3.40. Current hardware identity still requires a
+voluntary BootNotification on the replacement socket. The fix neither
+carries that hardware identity over from the old socket nor persists
+the accepted registration across a Core restart. A station that has
+not yet registered can still be probed. The OCPP 2.0.1 probe remains
+on its existing path.
+
+The updated wire regression verifies the accepted initial boot, absence
+of a pending probe and absence of a trigger after reconnect, then
+verifies that a voluntary boot on the replacement socket restores
+current identity. With the new test retained and the original
+production sources supplied through a Go overlay, the test failed
+with an unexpected BootNotification trigger. With the fix, the
+targeted tests passed 20 repetitions, including the OCPP 2.0.1
+reconnect and the initial identity-probe cases. The full
+`go test ./internal/ocpp/... -count=1` and
+`go vet ./internal/ocpp/...` passed. No add-on, production controller
+or physical charger was started. Profile arbitration remains a
+separate investigation.
