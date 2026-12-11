@@ -107,6 +107,9 @@ type DerReading struct {
 	SoCFloorOffGridAt time.Time
 	Data              json.RawMessage
 	UpdatedAt         time.Time
+	// EVPower carries the observation clock of an event-driven EV source.
+	// A non-nil unknown sample distinguishes outlet state from power.
+	EVPower *ForecastPowerSample
 	// Poll is the driver poll the reading came from, as the driver host
 	// numbers them; 0 when it came outside a poll.
 	Poll uint64
@@ -474,6 +477,15 @@ func (s *Store) Update(driver string, t DerType, rawW float64, soc *float64, dat
 // UpdateFromPoll is Update for a reading from driver poll number poll, so
 // readings from one poll can be told apart from an earlier poll's.
 func (s *Store) UpdateFromPoll(driver string, t DerType, rawW float64, soc *float64, data json.RawMessage, poll uint64) {
+	s.updateReading(driver, t, rawW, soc, data, poll, nil)
+}
+
+// UpdateObservedEV publishes outlet state with an independent power observation.
+func (s *Store) UpdateObservedEV(driver string, rawW float64, data json.RawMessage, power ForecastPowerSample) {
+	s.updateReading(driver, DerEV, rawW, nil, data, 0, &power)
+}
+
+func (s *Store) updateReading(driver string, t DerType, rawW float64, soc *float64, data json.RawMessage, poll uint64, evPower *ForecastPowerSample) {
 	if err := ValidateReading(t, rawW, soc); err != nil {
 		return
 	}
@@ -481,12 +493,15 @@ func (s *Store) UpdateFromPoll(driver string, t DerType, rawW float64, soc *floa
 	k := key(driver, t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, ok := s.filters[k]
-	if !ok {
-		f = NewKalman(s.processNoise, s.measurementNoise)
-		s.filters[k] = f
+	smoothed := rawW
+	if evPower == nil {
+		f, ok := s.filters[k]
+		if !ok {
+			f = NewKalman(s.processNoise, s.measurementNoise)
+			s.filters[k] = f
+		}
+		smoothed = f.Update(rawW)
 	}
-	smoothed := f.Update(rawW)
 	now := time.Now()
 	var socUpdatedAt time.Time
 	if socFresh {
@@ -533,7 +548,9 @@ func (s *Store) UpdateFromPoll(driver string, t DerType, rawW float64, soc *floa
 		socCeiling, socCeilingAt = s.socCeilingFor(driver, data, s.readings[k], now)
 		floorOn, floorOff, floorOnAt, floorOffAt = socFloorsFor(data, s.readings[k], now)
 	}
+	previous := s.readings[k]
 	s.readings[k] = &DerReading{
+		EVPower:           evPower,
 		Driver:            driver,
 		DerType:           t,
 		RawW:              rawW,
@@ -559,9 +576,12 @@ func (s *Store) UpdateFromPoll(driver string, t DerType, rawW float64, soc *floa
 	// truth and let consumers smooth as they like).
 	tsMs := now.UnixMilli()
 	s.pendingMu.Lock()
-	s.pending = append(s.pending,
-		MetricSample{Driver: driver, Metric: t.String() + "_w", TsMs: tsMs, Value: rawW},
-	)
+	if evPower == nil || (evPower.Known && (previous == nil || previous.EVPower == nil ||
+		!previous.EVPower.Known || previous.EVPower.MeasuredAtMS < evPower.MeasuredAtMS)) {
+		s.pending = append(s.pending,
+			MetricSample{Driver: driver, Metric: t.String() + "_w", TsMs: tsMs, Value: rawW},
+		)
+	}
 	if socFresh {
 		s.pending = append(s.pending,
 			MetricSample{Driver: driver, Metric: t.String() + "_soc", TsMs: socUpdatedAt.UnixMilli(), Value: *soc},
@@ -745,6 +765,7 @@ func (s *Store) SumOnlineEVW() float64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var sum float64
+	now := time.Now()
 	for _, r := range s.readings {
 		if r.DerType != DerEV {
 			continue
@@ -753,12 +774,26 @@ func (s *Store) SumOnlineEVW() float64 {
 		if !ok || !h.TelemetryLive() {
 			continue
 		}
+		if r.EVPower != nil && !r.EVPowerCurrent(now) {
+			continue
+		}
 		sum += r.SmoothedW
 	}
 	if math.Abs(sum) < 1.0 {
 		return 0
 	}
 	return sum
+}
+
+// EVPowerCurrent checks the source observation against the time of use.
+func (r *DerReading) EVPowerCurrent(now time.Time) bool {
+	p := r.EVPower
+	if p == nil || p.Version != 1 || !p.Known || p.MeasuredAtMS <= 0 ||
+		p.ReceivedAtMS < p.MeasuredAtMS || p.ReceivedAtMS > r.UpdatedAt.UnixMilli() {
+		return false
+	}
+	at := time.UnixMilli(p.MeasuredAtMS)
+	return !at.After(now) && now.Sub(at) <= ControlPowerMaxAge(r.Data)
 }
 
 // FreshBatterySoCOnline reports whether at least one battery has a charge

@@ -123,3 +123,24 @@ func TestEVObservationReadsALoadBalancerHold(t *testing.T) {
 		}
 	}
 }
+
+func TestOCPPStatusSurvivesOlderPowerOnlyWhileCommunicationIsLive(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-2 * time.Minute)
+	power := telemetry.ForecastPowerSample{
+		Version: 1, Known: true, Watts: 3200, MeasuredAtMS: old.UnixMilli(), ReceivedAtMS: old.UnixMilli(),
+	}
+	r := &telemetry.DerReading{RawW: 3200, UpdatedAt: old, EVPower: &power, Data: json.RawMessage(`{"connected":true}`)}
+	health := &telemetry.DriverHealth{Status: telemetry.StatusOk, LastSuccess: &now}
+	got, ok := currentEVSample(r, health, time.Minute, now, true, "")
+	if !ok || !got.Connected || got.ConnectionUnknown || !got.PowerUnavailable || got.PowerW != 0 || !got.PowerAt.IsZero() {
+		t.Fatalf("expected known cable and unavailable watts, got %+v (%v)", got, ok)
+	}
+	health.LastSuccess = &old
+	if _, ok := currentEVSample(r, health, time.Minute, now, true, ""); ok {
+		t.Fatal("old communication kept the outlet eligible")
+	}
+	if got, ok := currentEVSample(r, health, time.Minute, now, false, ""); !ok || !got.ConnectionUnknown {
+		t.Fatalf("disconnected socket appeared to have a known cable state: %+v (%v)", got, ok)
+	}
+}

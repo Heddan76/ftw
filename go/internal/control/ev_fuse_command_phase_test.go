@@ -14,14 +14,15 @@ import (
 // site, wired as main.go wires it. Each tick the meter shows the house plus
 // the last offer, spread over the phases the offer used.
 type phaseSite struct {
-	now     time.Time
-	store   *telemetry.Store
-	state   *State
-	mgr     *loadpoint.Manager
-	ctrl    *loadpoint.Controller
-	houseA  float64
-	offerW  float64
-	offer1p bool
+	now              time.Time
+	store            *telemetry.Store
+	state            *State
+	mgr              *loadpoint.Manager
+	ctrl             *loadpoint.Controller
+	houseA           float64
+	offerW           float64
+	offer1p          bool
+	powerUnavailable bool
 }
 
 func newPhaseSite(t *testing.T, cfg loadpoint.Config, houseA float64) *phaseSite {
@@ -35,7 +36,12 @@ func newPhaseSite(t *testing.T, cfg loadpoint.Config, houseA float64) *phaseSite
 	s.ctrl = loadpoint.NewController(s.mgr,
 		func(time.Time) (loadpoint.Directive, bool) { return loadpoint.Directive{}, false },
 		func(string) (loadpoint.EVSample, bool) {
-			return loadpoint.EVSample{Connected: true, RequestActive: true, PowerW: s.offerW, PowerAt: s.now}, true
+			power := s.offerW
+			if s.powerUnavailable {
+				power = 0
+			}
+			return loadpoint.EVSample{Connected: true, RequestActive: true, PowerW: power,
+				PowerAt: s.now, PowerUnavailable: s.powerUnavailable}, true
 		},
 		func(_ context.Context, _ string, payload []byte) error {
 			var cmd struct {
@@ -112,5 +118,40 @@ func TestAutoOfferGetsOnePhaseOfRoomFromEVFuseBudget(t *testing.T) {
 		if s.worstA() > 24 {
 			t.Fatalf("tick %d: offer %.0f W puts %.1f A on one phase", tick, s.offerW, s.worstA())
 		}
+	}
+}
+
+func TestPreparingWithoutPowerUsesOnlyTheExistingFuseBudget(t *testing.T) {
+	cfg := loadpoint.Config{ID: "garage", DriverName: "ocpp:1", PhaseMode: "3p",
+		MinChargeW: 4140, MaxChargeW: 11040, AllowedStepsW: []float64{0, 4140, 4830, 5520, 6210, 6900, 7590, 8280, 8970, 9660, 10350, 11040}}
+	for _, tc := range []struct {
+		name      string
+		baseAmps  float64
+		freshGrid bool
+		wantStart bool
+	}{
+		{name: "fresh and adequate", baseAmps: 10, freshGrid: true, wantStart: true},
+		{name: "fresh but no phase room", baseAmps: 23, freshGrid: true},
+		{name: "site dispatch blocked", baseAmps: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newPhaseSite(t, cfg, tc.baseAmps)
+			s.powerUnavailable = true
+			s.ctrl.SetManualHold(cfg.ID, loadpoint.ManualHold{PowerW: cfg.MaxChargeW, PhaseMode: "3p", Persistent: true})
+			for i := 0; i < 16; i++ {
+				if tc.freshGrid {
+					s.tick()
+				} else {
+					s.now = s.now.Add(5 * time.Second)
+					s.ctrl.TickWithDispatch(context.Background(), s.now, false)
+				}
+				if got := s.worstA(); got > 25 {
+					t.Fatalf("offer %.0f W exceeds 25 A fuse, computed %.2f A", s.offerW, got)
+				}
+			}
+			if (s.offerW > 0) != tc.wantStart {
+				t.Fatalf("offer %.0f W, want start %v", s.offerW, tc.wantStart)
+			}
+		})
 	}
 }

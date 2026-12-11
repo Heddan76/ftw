@@ -142,12 +142,13 @@ const (
 // command is the JSON payload the loadpoint controller sends to EV drivers.
 // Only the fields that affect a current limit are read here.
 type command struct {
-	Action          string  `json:"action"`
-	PowerW          float64 `json:"power_w"`
-	Voltage         float64 `json:"voltage"`
-	SitePhases      int     `json:"site_phases"`
-	MaxAmpsPerPhase float64 `json:"max_amps_per_phase"`
-	PhaseMode       string  `json:"phase_mode"`
+	Action          string   `json:"action"`
+	PowerW          float64  `json:"power_w"`
+	Voltage         float64  `json:"voltage"`
+	SitePhases      int      `json:"site_phases"`
+	MaxAmpsPerPhase float64  `json:"max_amps_per_phase"`
+	CapAmpsPerPhase *float64 `json:"cap_amps_per_phase"`
+	PhaseMode       string   `json:"phase_mode"`
 }
 
 // ErrNotConnected is returned when a command targets a charge point that is not
@@ -206,8 +207,14 @@ func (s *Server) Command(ctx context.Context, name string, payload []byte) (resu
 	case "ev_start", "ev_resume":
 		// A resume without a rate means "as fast as previously allowed".
 		amps := c.amps()
-		if amps <= 0 {
+		if c.PowerW == 0 {
 			amps = s.handler.LastAmps(name, c.ceiling())
+			if c.CapAmpsPerPhase != nil {
+				amps = min(amps, c.ceiling())
+			}
+			if amps < minChargeAmps {
+				amps = 0
+			}
 		}
 		return s.setLimitOn(ctx, id, connector, amps, c.numberPhases())
 
@@ -218,10 +225,14 @@ func (s *Server) Command(ctx context.Context, name string, payload []byte) (resu
 
 // ceiling is the highest per-phase current this command permits.
 func (c command) ceiling() float64 {
-	if c.MaxAmpsPerPhase > 0 {
-		return c.MaxAmpsPerPhase
+	limit := c.MaxAmpsPerPhase
+	if limit <= 0 {
+		limit = defaultMaxAmps
 	}
-	return defaultMaxAmps
+	if c.CapAmpsPerPhase != nil {
+		return min(limit, *c.CapAmpsPerPhase)
+	}
+	return limit
 }
 
 // amps converts the requested site power into a per-phase current limit.
@@ -373,9 +384,17 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 			slog.Info("ocpp profile reply", "version", version, "connector", target.connector,
 				"answered", r.answered, "accepted", r.accepted)
 		}
-		if version == Version16 && r.accepted && target.connector >= 1 && target.connector <= 2 &&
-			target.profileID == ftwProfileID+target.connector {
-			s.recordAcceptedOutletProfile(alias, target, amps, numberPhases)
+		if r.answered && r.err == nil {
+			_, _ = boundCall(s.sockets, alias, func(id string) (bool, error) {
+				// A confirmation belongs to this socket and proves station
+				// communication, even when the profile was rejected.
+				s.handler.telHealth(id)
+				if version == Version16 && r.accepted && target.connector >= 1 && target.connector <= 2 &&
+					target.profileID == ftwProfileID+target.connector {
+					s.recordAcceptedOutletProfile(id, target, amps, numberPhases)
+				}
+				return true, nil
+			})
 		}
 		release()
 		done <- r

@@ -100,6 +100,7 @@ type outletState struct {
 	sessionMeterWh      float64
 	lastPowerW          float64
 	forecastPower       telemetry.ForecastPowerSample
+	availablePower      bool // 0 W inferred from Available, rather than metered
 	// meterAtMS is the newest meter sample time accepted. A heartbeat moves
 	// forecastPower's time to Core's clock; this gate stays on the meter's.
 	meterAtMS int64

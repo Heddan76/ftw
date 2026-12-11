@@ -17,7 +17,7 @@ func currentEVSample(r *telemetry.DerReading, health *telemetry.DriverHealth, wa
 	if watchdog <= 0 {
 		watchdog = time.Minute
 	}
-	if r == nil || r.UpdatedAt.IsZero() || now.Sub(r.UpdatedAt) > watchdog {
+	if r == nil || r.UpdatedAt.IsZero() || (r.EVPower == nil && now.Sub(r.UpdatedAt) > watchdog) {
 		return loadpoint.EVSample{}, false
 	}
 	var d struct {
@@ -36,8 +36,12 @@ func currentEVSample(r *telemetry.DerReading, health *telemetry.DriverHealth, wa
 	if json.Unmarshal(r.Data, &d) != nil || (d.SessionWh != nil && *d.SessionWh < 0) {
 		return loadpoint.EVSample{}, false
 	}
-	if d.ConnectionUnknown {
+	if d.ConnectionUnknown || (r.EVPower != nil && !ocppOnline) {
 		return loadpoint.EVSample{ConnectionUnknown: true, ConnectionGeneration: d.ConnectionGeneration}, true
+	}
+	if r.EVPower != nil && (health == nil || !health.TelemetryLive() || health.LastSuccess == nil ||
+		now.Sub(*health.LastSuccess) > watchdog) {
+		return loadpoint.EVSample{}, false
 	}
 	if d.Connected == nil || (!ocppOnline && (health == nil || !health.TelemetryLive())) {
 		return loadpoint.EVSample{}, false
@@ -51,6 +55,18 @@ func currentEVSample(r *telemetry.DerReading, health *telemetry.DriverHealth, wa
 		SessionWhUnavailable: d.SessionWh == nil, LoadBalancerHold: loadpoint.LoadBalancerHoldsStart(d.LimitA, d.LimitedBy)}
 	_, powerKnown := telemetry.ControlPowerObservation(sample.PowerW, r.Data, r.UpdatedAt)
 	sample.PowerUnavailable = !powerKnown
+	if r.EVPower != nil {
+		sample.PowerUnavailable = !r.EVPowerCurrent(now)
+		sample.PowerAt = time.Time{}
+		sample.PowerMaxAge = telemetry.ControlPowerMaxAge(r.Data)
+		if !sample.PowerUnavailable {
+			sample.PowerAt = time.UnixMilli(r.EVPower.MeasuredAtMS)
+		} else {
+			// A held value is useful in diagnostics, not as present load
+			// in the controller's PV math or state transitions.
+			sample.PowerW = 0
+		}
+	}
 	if d.SessionWh != nil {
 		sample.SessionWh = *d.SessionWh
 	}

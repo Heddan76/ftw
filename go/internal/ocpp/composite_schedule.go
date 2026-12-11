@@ -36,17 +36,15 @@ type OutletCompositeSchedule struct {
 	Reported        *smartcharging.GetCompositeScheduleConfirmation `json:"reported"`
 }
 
-func (s *Server) recordAcceptedOutletProfile(alias string, target profileTarget, amps float64, phases *int) {
-	_, _ = boundCall(s.sockets, alias, func(id string) (bool, error) {
-		h := s.handler
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.chargersLocked(id).acceptedOutletProfiles[target.connector-1] = &AcceptedOutletProfile{
-			ProfileID: target.profileID, StackLevel: target.stackLevel, LimitA: amps,
-			NumberPhases: phases, AcceptedAt: time.Now().UTC(),
-		}
-		return true, nil
-	})
+// recordAcceptedOutletProfile is called with the current socket bound.
+func (s *Server) recordAcceptedOutletProfile(id string, target profileTarget, amps float64, phases *int) {
+	h := s.handler
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.chargersLocked(id).acceptedOutletProfiles[target.connector-1] = &AcceptedOutletProfile{
+		ProfileID: target.profileID, StackLevel: target.stackLevel, LimitA: amps,
+		NumberPhases: phases, AcceptedAt: time.Now().UTC(),
+	}
 }
 
 // CompositeSchedule makes a bounded, on-demand read of one outlet. It does

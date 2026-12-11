@@ -802,3 +802,23 @@ func TestOnlineRawWByTypeSkipsOfflineDrivers(t *testing.T) {
 		t.Fatalf("online batteries = %v, want only a at -3000 W", got)
 	}
 }
+
+func TestObservedEVPowerAgesIndependentlyOfDriverHealth(t *testing.T) {
+	s := NewStore()
+	now := time.Now()
+	old := now.Add(-time.Minute - time.Second).UnixMilli()
+	fresh := now.Add(-time.Second).UnixMilli()
+	s.UpdateObservedEV("ocpp:1", 3200, nil, ForecastPowerSample{
+		Version: 1, Known: true, Watts: 3200, MeasuredAtMS: old, ReceivedAtMS: old,
+	})
+	s.UpdateObservedEV("ocpp:2", 1400, nil, ForecastPowerSample{
+		Version: 1, Known: true, Watts: 1400, MeasuredAtMS: fresh, ReceivedAtMS: fresh,
+	})
+	s.Update("lua", DerEV, 900, nil, nil)
+	for _, name := range []string{"ocpp:1", "ocpp:2", "lua"} {
+		s.RecordDriverSuccess(name)
+	}
+	if got := s.SumOnlineEVW(); got != 2300 {
+		t.Fatalf("EV sum = %v W, want 2300 W from fresh outlet and Lua", got)
+	}
+}

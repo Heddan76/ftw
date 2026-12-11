@@ -264,7 +264,7 @@ func (h *Handler) SetApprovedIDs(ids []string) {
 	h.mu.Unlock()
 	for _, name := range revoked {
 		blob, _ := json.Marshal(map[string]any{"type": "ev", "w": 0.0, "forecast_power": telemetry.ForecastPowerSample{Version: 1}})
-		h.tel.Update(name, telemetry.DerEV, 0, nil, blob)
+		h.tel.UpdateObservedEV(name, 0, blob, telemetry.ForecastPowerSample{Version: 1})
 	}
 	if len(revoked) > 0 {
 		h.tel.Arrived()
@@ -1028,9 +1028,10 @@ func (h *Handler) chargersLocked(id string) *chargerState {
 
 // evReading is one DerEV reading for one telemetry name.
 type evReading struct {
-	name string
-	w    float64
-	data map[string]any
+	name  string
+	w     float64
+	data  map[string]any
+	power telemetry.ForecastPowerSample
 }
 
 // pushReading pushes the current state as DerEV readings: one for the whole
@@ -1048,7 +1049,7 @@ func (h *Handler) pushReading(id string, s *chargerState) {
 	}
 	for _, r := range readings {
 		blob, _ := json.Marshal(r.data)
-		h.tel.Update(r.name, telemetry.DerEV, r.w, nil, blob)
+		h.tel.UpdateObservedEV(r.name, r.w, blob, r.power)
 	}
 	// A charger sends its readings unpolled; this is its poll's end.
 	h.tel.Arrived()
@@ -1103,7 +1104,7 @@ func readingFor(name string, s *chargerState, v outletState) evReading {
 		data["is_online"] = false
 		data["state_label"] = "Waiting for charger connection status"
 	}
-	return evReading{name: name, w: v.lastPowerW, data: data}
+	return evReading{name: name, w: v.lastPowerW, data: data, power: v.forecastPower}
 }
 
 // powerSample is one Power.Active.Import after unit conversion. An empty phase
@@ -1148,6 +1149,7 @@ func (o *outletState) recordPower(w float64, measured, received, since time.Time
 		return false
 	}
 	o.lastPowerW = w
+	o.availablePower = false
 	o.metered = true
 	o.meterAtMS = measured.UnixMilli()
 	o.forecastPower = telemetry.ForecastPowerSample{Version: 1, Known: true, Watts: w, MeasuredAtMS: measured.UnixMilli(), ReceivedAtMS: received.UnixMilli()}
@@ -1170,6 +1172,7 @@ func statusTime(t *types.DateTime) time.Time {
 func (o *outletState) holdAvailablePower(now, at time.Time) {
 	ms := now.UnixMilli()
 	o.available = true
+	o.availablePower = true
 	o.lastPowerW = 0
 	if !at.IsZero() {
 		o.meterAtMS = max(o.meterAtMS, min(at.UnixMilli(), ms))
@@ -1182,7 +1185,7 @@ func (o *outletState) holdAvailablePower(now, at time.Time) {
 // confirmed; it ages out. At most once a second. The caller holds h.mu.
 func (o *outletState) confirmAvailablePower(now time.Time, online bool) bool {
 	ms := now.UnixMilli()
-	if !o.available || !online || !o.connectedKnown || !o.forecastPower.Known || o.forecastPower.Watts != 0 || ms-o.forecastPower.MeasuredAtMS < 1000 {
+	if !o.availablePower || !o.available || !online || !o.connectedKnown || !o.forecastPower.Known || o.forecastPower.Watts != 0 || ms-o.forecastPower.MeasuredAtMS < 1000 {
 		return false
 	}
 	o.forecastPower.MeasuredAtMS, o.forecastPower.ReceivedAtMS = ms, ms
