@@ -34,6 +34,9 @@ type CompositeCallError struct {
 func (e *CompositeCallError) Error() string { return "OCPP CALLERROR: " + e.Code }
 
 func safeCallErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
 	var protocol *sdk.Error
 	if !errors.As(err, &protocol) {
 		return "Unknown"

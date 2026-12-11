@@ -717,7 +717,7 @@ func (h *Handler) confirmAvailable(id string) {
 func (h *Handler) OnAuthorize(id string, req *core.AuthorizeRequest) (*core.AuthorizeConfirmation, error) {
 	// Phase 1: auto-authorize every tag. RFID gating is a Phase 2 feature
 	// alongside RemoteStartTransaction.
-	slog.Debug("OCPP authorize", "charger", id, "tag", req.IdTag)
+	slog.Debug("OCPP authorize", "charger", id)
 	h.confirmAvailable(id)
 	return core.NewAuthorizationConfirmation(
 		types.NewIdTagInfo(types.AuthorizationStatusAccepted),
@@ -950,7 +950,7 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 	h.mu.Unlock()
 
 	slog.Info("OCPP transaction started",
-		"charger", id, "connector", n, "txid", txID, "tag", req.IdTag, "meter_start_wh", req.MeterStart)
+		"charger", id, "connector", n, "txid", txID, "meter_start_wh", req.MeterStart)
 	// The 1.6 idTag names the RFID card that started the session — the
 	// closest thing to a vehicle identity this dialect has.
 	h.noteVehicleID(id, n, req.IdTag, "rfid", true)
