@@ -261,5 +261,13 @@ func (s *Server) controlRegistry() drivercontrol.Registry {
 // it clears any hold under the per-driver lock and sends the driver's own
 // default. See drivercontrol.Holds.SendDefault.
 func (s *Server) SendDriverDefault(ctx context.Context, name string) error {
+	// Built-in OCPP chargers have no Lua default or hold. Preserve the
+	// registered driver's default if the names collide.
+	if s.deps.OCPPDefault != nil &&
+		(s.deps.Registry == nil || !slices.Contains(s.deps.Registry.Names(), name)) {
+		if handled, err := s.deps.OCPPDefault(ctx, name); handled {
+			return err
+		}
+	}
 	return s.controlHolds.SendDefault(ctx, name)
 }

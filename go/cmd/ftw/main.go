@@ -1732,10 +1732,17 @@ func main() {
 	// disabled or failed to start, which the endpoint reports as an empty
 	// list rather than an error.
 	var ocppChargersFn func() map[string]ocpp.ChargerView
+	var ocppDefaultFn func(context.Context, string) (bool, error)
 	var ocppCompositeScheduleFn func(context.Context, string, int) (ocpp.OutletCompositeSchedule, error)
 	if ocppSrv != nil {
 		ocppChargersFn = ocppSrv.Handler().Snapshot
 		ocppCompositeScheduleFn = ocppSrv.CompositeSchedule
+		ocppDefaultFn = func(ctx context.Context, name string) (bool, error) {
+			if !ocppSrv.Handler().IsApproved(name) {
+				return false, nil
+			}
+			return true, ocppSrv.DefaultMode(ctx, name)
+		}
 	}
 
 	// Archive observations even when price planning is disabled. The Rust
@@ -2848,6 +2855,7 @@ func main() {
 		LoadpointCtrl:         lpController,
 		OCPPChargers:          ocppChargersFn,
 		OCPPCompositeSchedule: ocppCompositeScheduleFn,
+		OCPPDefault:           ocppDefaultFn,
 		EVSend:                evSend,
 		SiteDispatchBlocked: func() string {
 			if reason := setupRuntimeBlockReason(); reason != "" {

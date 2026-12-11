@@ -369,6 +369,10 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	done := make(chan profileResult, 1)
 	version, _ := s.handler.Version(id)
 	answer := func(r profileResult) {
+		if logWatchdogTraffic && version == Version16 {
+			slog.Info("ocpp profile reply", "version", version, "connector", target.connector,
+				"answered", r.answered, "accepted", r.accepted)
+		}
 		if version == Version16 && r.accepted && target.connector >= 1 && target.connector <= 2 &&
 			target.profileID == ftwProfileID+target.connector {
 			s.recordAcceptedOutletProfile(alias, target, amps, numberPhases)

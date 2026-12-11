@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/srcfl/ftw/go/internal/telemetry"
 )
+
+// Log only OCPP message metadata for short troubleshooting sessions.
+var logWatchdogTraffic = os.Getenv("FTW_OCPP_WATCHDOG_TRACE") == "1"
 
 // Handler implements ocpp1.6/core.CentralSystemHandler. One Handler is shared
 // across every connected charger; per-charger state lives in the chargers
@@ -685,6 +689,9 @@ func (h *Handler) OnBootNotification(id string, req *core.BootNotificationReques
 }
 
 func (h *Handler) OnHeartbeat(id string, _ *core.HeartbeatRequest) (*core.HeartbeatConfirmation, error) {
+	if logWatchdogTraffic {
+		slog.Info("ocpp heartbeat received", "version", Version16)
+	}
 	h.telSuccess(id)
 	return core.NewHeartbeatConfirmation(types.NewDateTime(time.Now())), nil
 }
@@ -843,6 +850,10 @@ func (h *Handler) meterTargetLocked(id string, s *chargerState, connector int, t
 }
 
 func (h *Handler) OnMeterValues(id string, req *core.MeterValuesRequest) (*core.MeterValuesConfirmation, error) {
+	if logWatchdogTraffic {
+		slog.Info("ocpp meter values received", "version", Version16, "connector", req.ConnectorId,
+			"transaction_present", req.TransactionId != nil, "meter_values", len(req.MeterValue))
+	}
 	s := h.state(id)
 	h.mu.Lock()
 	_, o, station := h.meterTargetLocked(id, s, req.ConnectorId, req.TransactionId)

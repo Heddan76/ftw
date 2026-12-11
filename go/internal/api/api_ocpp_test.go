@@ -148,3 +148,21 @@ func TestOCPPCompositeScheduleRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestOCPPWatchdogDefaultBypassesLuaRegistry(t *testing.T) {
+	var names []string
+	srv := New(&Deps{
+		OCPPDefault: func(_ context.Context, name string) (bool, error) {
+			names = append(names, name)
+			return name == "garage:1" || name == "garage:2", nil
+		},
+	})
+	for _, name := range []string{"garage:1", "garage:2"} {
+		if err := srv.SendDriverDefault(context.Background(), name); err != nil {
+			t.Fatalf("OCPP default for %s: %v", name, err)
+		}
+	}
+	if len(names) != 2 || names[0] != "garage:1" || names[1] != "garage:2" {
+		t.Fatalf("default calls: %v", names)
+	}
+}

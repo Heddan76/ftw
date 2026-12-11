@@ -217,6 +217,7 @@ type Deps struct {
 	// failed to start; the endpoint then reports an empty list.
 	OCPPChargers          func() map[string]ocpp.ChargerView
 	OCPPCompositeSchedule func(context.Context, string, int) (ocpp.OutletCompositeSchedule, error)
+	OCPPDefault           func(context.Context, string) (handled bool, err error)
 
 	// EVSend delivers a command to an EV charger by name, routing an OCPP
 	// charge point past the driver registry it is not in. Nil falls back to
