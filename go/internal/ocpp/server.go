@@ -204,7 +204,7 @@ func Start(ctx context.Context, cfg *Config, tel *telemetry.Store) (_ *Server, e
 		defer close(s.done)
 		slog.Info("OCPP central system listening",
 			"version", Version16, "scheme", cfg.Scheme(),
-			"bind", cfg.Bind, "port", cfg.Port, "path", cfg.Path,
+			"bind", cfg.Bind, "port", cfg.Port, "path", cfg.Path, "profile_changes_only", cfg.DiagnosticProfileChanges,
 			"basic_auth", auth.requiresCredential(),
 			"per_charger_credentials", len(cfg.ChargerSecrets),
 			"client_certs", cfg.TLS != nil && cfg.TLS.ClientCAFile != "")

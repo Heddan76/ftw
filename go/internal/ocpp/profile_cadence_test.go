@@ -37,6 +37,7 @@ func TestProfileCadenceKeepsSafetyWritesAndUsesIndependentLiveness(t *testing.T)
 				t.Fatal(err)
 			}
 			before := tel.DriverHealth("garage:1").TickCount
+			command, _ := tel.CommandEvidence("garage:1", telemetry.DerEV.String())
 			if err := send(11040); err != nil {
 				t.Fatal(err)
 			}
@@ -45,6 +46,10 @@ func TestProfileCadenceKeepsSafetyWritesAndUsesIndependentLiveness(t *testing.T)
 				want = 1
 				if tel.DriverHealth("garage:1").TickCount != before {
 					t.Fatal("duplicate fabricated communication evidence")
+				}
+				after, ok := tel.CommandEvidence("garage:1", telemetry.DerEV.String())
+				if !ok || !after.At.Equal(command.At) {
+					t.Fatal("duplicate replaced command evidence")
 				}
 			}
 			if peer.count() != want || outcomes != want {
@@ -162,6 +167,45 @@ func TestProfileCadenceDoesNotAssumeIndependentOutletStacks(t *testing.T) {
 		}
 		if peer.count() != want {
 			t.Fatalf("distinct stacks=%t sent %d profiles, want %d", distinct, peer.count(), want)
+		}
+	}
+}
+
+// This model deliberately restarts a six-second settling window when it
+// receives a profile. Its clock counts ticks, with no simulator sleeps.
+func TestProfileCadenceABIsolatesSyntheticAllocatorSettling(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		srv := startOCPP(t, Config{Enabled: true, Bind: "127.0.0.1",
+			ApprovedIDs: []string{"garage:1"}, DiagnosticProfileChanges: enabled}, telemetry.NewStore(), false)
+		cp, peer, _ := connectCharger(t, srv, srv.cfg.Port, "garage")
+		payload := mustPayload(t, map[string]any{"action": "ev_set_current", "power_w": 11040})
+		writeAt, previousCount := 0, 0
+		for seconds := 0; seconds <= 12; seconds += 2 {
+			if _, err := cp.Heartbeat(); err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.Dispatch(context.Background(), "garage:1", payload, nil); err != nil {
+				t.Fatal(err)
+			}
+			if count := peer.count(); count != previousCount {
+				writeAt, previousCount = seconds, count
+			}
+		}
+		settled := 12-writeAt >= 6
+		if settled != enabled {
+			t.Fatalf("enabled=%t got settled=%t, last modeled write at %d seconds", enabled, settled, writeAt)
+		}
+
+		// A charger boot on this socket also invalidates the remembered grant.
+		if _, err := cp.BootNotification("Simulated peer", "Synthetic"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cp.Heartbeat(); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.Dispatch(context.Background(), "garage:1", payload, nil); err != nil ||
+			peer.count() != previousCount+1 {
+			t.Fatalf("boot did not require a new confirmation: %v", err)
 		}
 	}
 }

@@ -183,3 +183,28 @@ func TestOCPPHeartbeatSurvivesSave(t *testing.T) {
 		}
 	}
 }
+
+func TestOCPPDiagnosticProfileChangesRoundTrip(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		yaml := minimalYAML + "ocpp:`n  enabled: false`n"
+		if enabled {
+			yaml += "  diagnostic_profile_changes: true`n"
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.yaml")
+		cfg, err := Parse([]byte(yaml), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveAtomic(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := saved.OCPP.DiagnosticProfileChanges; got != enabled {
+			t.Fatalf("setting after save: got %v want %v", got, enabled)
+		}
+	}
+}

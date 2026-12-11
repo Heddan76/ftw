@@ -782,6 +782,9 @@ func (h *Handler) OnStatusNotification(id string, req *core.StatusNotificationRe
 	wholeCharger := req.Status == core.ChargePointStatusUnavailable || req.Status == core.ChargePointStatusFaulted
 	h.mu.Lock()
 	targets := h.statusTargetsLocked(id, s, req.ConnectorId, wholeCharger)
+	if wholeCharger {
+		s.invalidateProfileCadence()
+	}
 	now := time.Now()
 	for _, n := range targets {
 		s.outletLocked(n).applyStatus16(req.Status, now, statusTime(req.Timestamp))
@@ -951,6 +954,7 @@ func (h *Handler) OnStartTransaction(id string, req *core.StartTransactionReques
 		}
 	}
 	o := s.outletLocked(n)
+	s.invalidateProfileCadence()
 	o.transactionID = txID
 	o.sessionStartMeterWh = float64(req.MeterStart)
 	o.sessionMeterWh = 0

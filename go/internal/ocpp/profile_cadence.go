@@ -22,9 +22,13 @@ type cadenceAttempt struct {
 	eligible bool
 }
 
-func (s *chargerState) resetProfileCadence() {
+func (s *chargerState) invalidateProfileCadence() {
 	s.cadenceProfiles = [2]*cadenceProfile{}
 	s.cadenceEpoch++
+}
+
+func (s *chargerState) resetProfileCadence() {
+	s.invalidateProfileCadence()
 	s.lastStationCall = time.Time{}
 }
 
