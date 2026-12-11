@@ -186,9 +186,9 @@ func TestOCPPHeartbeatSurvivesSave(t *testing.T) {
 
 func TestOCPPDiagnosticProfileChangesRoundTrip(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		yaml := minimalYAML + "ocpp:`n  enabled: false`n"
+		yaml := minimalYAML + "ocpp:\n  enabled: false\n"
 		if enabled {
-			yaml += "  diagnostic_profile_changes: true`n"
+			yaml += "  diagnostic_profile_changes: true\n"
 		}
 		dir := t.TempDir()
 		path := filepath.Join(dir, "config.yaml")
@@ -203,8 +203,8 @@ func TestOCPPDiagnosticProfileChangesRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := saved.OCPP.DiagnosticProfileChanges; got != enabled {
-			t.Fatalf("setting after save: got %v want %v", got, enabled)
+		if saved.OCPP == nil || saved.OCPP.DiagnosticProfileChanges != enabled {
+			t.Fatalf("OCPP setting after save: got %+v want enabled=%v", saved.OCPP, enabled)
 		}
 	}
 }
