@@ -108,11 +108,7 @@ func (r evCommandRouter) Send(ctx context.Context, name string, payload []byte) 
 
 func (r evCommandRouter) SendWithOutcome(ctx context.Context, name string, payload []byte, outcome func(error)) error {
 	if r.ocppRoute(name) {
-		err := r.ocpp.Command(ctx, name, payload)
-		if outcome != nil {
-			outcome(err)
-		}
-		return err
+		return r.ocpp.Dispatch(ctx, name, payload, outcome)
 	}
 	if r.sendOutcome != nil {
 		return r.sendOutcome(ctx, name, payload, outcome)

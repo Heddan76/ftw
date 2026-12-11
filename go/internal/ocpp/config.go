@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
 // Config controls the OCPP Central System.
@@ -61,6 +62,11 @@ type Config struct {
 	// the caller, never read from YAML, and empty while Core blocks every
 	// charger write (setup measurement mode).
 	ManagedIDs []string `yaml:"-"`
+
+	// DiagnosticProfileChanges enables duplicate suppression only for periodic
+	// OCPP 1.6 outlet dispatch with independent station-call evidence.
+	DiagnosticProfileChanges bool                 `yaml:"-"`
+	WatchdogTimeout          func() time.Duration `yaml:"-"`
 }
 
 // TLSConfig points at the certificate this server presents, and optionally at

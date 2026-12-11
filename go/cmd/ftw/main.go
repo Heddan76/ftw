@@ -1607,17 +1607,23 @@ func main() {
 	if cfg.OCPP != nil && cfg.OCPP.Enabled {
 		approved := ocppApprovedIDs(cfg)
 		ocppCfg := &ocpp.Config{
-			Enabled:            cfg.OCPP.Enabled,
-			Bind:               cfg.OCPP.Bind,
-			Port:               cfg.OCPP.Port,
-			PortV201:           cfg.OCPP.PortV201,
-			Path:               cfg.OCPP.Path,
-			Username:           cfg.OCPP.Username,
-			Password:           cfg.OCPP.Password,
-			HeartbeatIntervalS: cfg.OCPP.HeartbeatIntervalS,
-			ChargerSecrets:     cfg.OCPP.ChargerSecrets(),
-			ApprovedIDs:        approved,
-			ManagedIDs:         ocppStartLimitIDs(cfg, setupMeasurementAtBoot),
+			Enabled:                  cfg.OCPP.Enabled,
+			Bind:                     cfg.OCPP.Bind,
+			Port:                     cfg.OCPP.Port,
+			PortV201:                 cfg.OCPP.PortV201,
+			Path:                     cfg.OCPP.Path,
+			Username:                 cfg.OCPP.Username,
+			Password:                 cfg.OCPP.Password,
+			HeartbeatIntervalS:       cfg.OCPP.HeartbeatIntervalS,
+			ChargerSecrets:           cfg.OCPP.ChargerSecrets(),
+			ApprovedIDs:              approved,
+			ManagedIDs:               ocppStartLimitIDs(cfg, setupMeasurementAtBoot),
+			DiagnosticProfileChanges: cfg.OCPP.DiagnosticProfileChanges,
+			WatchdogTimeout: func() time.Duration {
+				cfgMu.RLock()
+				defer cfgMu.RUnlock()
+				return time.Duration(cfg.Site.WatchdogTimeoutS) * time.Second
+			},
 		}
 		if t := cfg.OCPP.TLS; t != nil {
 			ocppCfg.TLS = &ocpp.TLSConfig{

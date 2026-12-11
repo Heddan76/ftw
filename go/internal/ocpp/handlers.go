@@ -110,6 +110,9 @@ type chargerState struct {
 	lastAmps float64
 	// Correlation evidence for explicit outlet profiles on this socket only.
 	acceptedOutletProfiles [2]*AcceptedOutletProfile
+	cadenceProfiles        [2]*cadenceProfile
+	cadenceEpoch           uint64
+	lastStationCall        time.Time
 	// version is the OCPP dialect this charger connected with, which decides
 	// how commands are encoded on the way back.
 	version Version
@@ -235,6 +238,9 @@ func (h *Handler) SetApprovedIDs(ids []string) {
 	}
 	h.approved = m
 	h.split = split
+	for _, s := range h.chargers {
+		s.resetProfileCadence()
+	}
 	after := map[string]bool{}
 	// Only an online charger that stays adopted under other names — split
 	// into outlets or joined back — publishes again now. Republishing an
@@ -354,6 +360,9 @@ func sortedConnectors(set map[int]bool) []int {
 // telSuccess records a message from the charger. While an outlet is
 // Available, any message also confirms its 0 W.
 func (h *Handler) telSuccess(id string) {
+	h.mu.Lock()
+	h.chargersLocked(id).lastStationCall = time.Now()
+	h.mu.Unlock()
 	h.telHealth(id)
 	h.confirmAvailable(id)
 }
@@ -618,6 +627,7 @@ func (h *Handler) OnConnect(id string) {
 	s.steerable = nil
 	s.supportsSecondOutletStack = false
 	s.acceptedOutletProfiles = [2]*AcceptedOutletProfile{}
+	s.resetProfileCadence()
 	h.cancelIdentityProbeLocked(s)
 	s.identityProbeAttempts = 0
 	h.scheduleIdentityProbeLocked(id, s)
@@ -674,6 +684,7 @@ func (h *Handler) OnBootNotification(id string, req *core.BootNotificationReques
 	s.serial = serial
 	s.identityCurrent = true
 	s.bootAccepted16 = true
+	s.resetProfileCadence()
 	h.cancelIdentityProbeLocked(s)
 	s.firmware = req.FirmwareVersion
 	h.mu.Unlock()

@@ -23,8 +23,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"sync"
+
+	"sync/atomic"
 	"time"
+
+	"github.com/srcfl/ftw/go/internal/telemetry"
 
 	"github.com/lorenzodonini/ocpp-go/ocpp1.6/smartcharging"
 	"github.com/lorenzodonini/ocpp-go/ocpp1.6/types"
@@ -161,10 +164,42 @@ var ErrNotConnected = errors.New("ocpp: charger not connected")
 // one of its outlets when name is "<charger id>:<connector>". The signature
 // matches drivers.Registry.Send so it can back a loadpoint SenderFunc
 // directly.
-func (s *Server) Command(ctx context.Context, name string, payload []byte) (resultErr error) {
+func (s *Server) Command(ctx context.Context, name string, payload []byte) error {
+	return s.command(ctx, name, payload, false)
+}
+
+// Dispatch applies a periodic loadpoint command. A skipped duplicate leaves
+// both the previous command evidence and the actuation outcome untouched.
+func (s *Server) Dispatch(ctx context.Context, name string, payload []byte, outcome func(error)) error {
+	err := s.command(ctx, name, payload, s != nil && s.cfg != nil && s.cfg.DiagnosticProfileChanges)
+	if errors.Is(err, errProfileUnchanged) {
+		return nil
+	}
+	if outcome != nil {
+		outcome(err)
+	}
+	return err
+}
+
+func (s *Server) command(ctx context.Context, name string, payload []byte, allowSkip bool) (resultErr error) {
+	var begin func()
 	if s != nil && s.handler != nil && s.handler.tel != nil {
-		record := s.handler.tel.BeginCommand(name, payload, time.Now())
+		var record telemetry.CommandEvidence
+		started := false
+		begin = func() {
+			if !started {
+				record = s.handler.tel.BeginCommand(name, payload, time.Now())
+				started = true
+			}
+		}
+		if !allowSkip {
+			begin()
+		}
 		defer func() {
+			if errors.Is(resultErr, errProfileUnchanged) {
+				return
+			}
+			begin()
 			result := "accepted"
 			if resultErr != nil {
 				result = "failed"
@@ -199,7 +234,7 @@ func (s *Server) Command(ctx context.Context, name string, payload []byte) (resu
 		return nil
 
 	case "ev_set_current":
-		return s.setLimitOn(ctx, id, connector, c.amps(), c.numberPhases())
+		return s.setLimit(ctx, id, connector, c.amps(), c.numberPhases(), allowSkip, begin)
 
 	case "ev_pause":
 		// Phase count is meaningless at zero amps.
@@ -284,6 +319,10 @@ func (c command) numberPhases() *int {
 // times out. Connector 0 is the whole charger; any other is one outlet a
 // loadpoint names on its own.
 func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps float64, numberPhases *int) error {
+	return s.setLimit(ctx, id, connector, amps, numberPhases, false, nil)
+}
+
+func (s *Server) setLimit(ctx context.Context, id string, connector int, amps float64, numberPhases *int, allowSkip bool, begin func()) error {
 	if amps < 0 {
 		amps = 0
 	}
@@ -301,7 +340,7 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	if connector > 0 {
 		target = s.handler.outletProfile(id, connector)
 	}
-	r, err := s.attemptLimit(ctx, id, alias, amps, numberPhases, target)
+	r, err := s.attemptLimit(ctx, id, alias, amps, numberPhases, target, allowSkip, begin)
 	if err != nil {
 		return err
 	}
@@ -316,7 +355,7 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	if connector == 0 && r.answered && !r.accepted {
 		slog.Info("ocpp: charger refused a charge-point-wide profile, retrying on connector 1",
 			"charger", id, "status", r.status)
-		retry, retryErr := s.attemptLimit(ctx, id, alias, amps, numberPhases, chargerProfile(firstConnector))
+		retry, retryErr := s.attemptLimit(ctx, id, alias, amps, numberPhases, chargerProfile(firstConnector), false, begin)
 		if retryErr != nil {
 			return retryErr
 		}
@@ -354,7 +393,7 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 // The returned profileResult carries the charger's verdict, including a
 // refusal; the error is reserved for the cases where no verdict exists —
 // transport failure, cancellation, silence.
-func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float64, numberPhases *int, target profileTarget) (profileResult, error) {
+func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float64, numberPhases *int, target profileTarget, allowSkip bool, begin func()) (profileResult, error) {
 	timeout := time.NewTimer(commandTimeout)
 	defer timeout.Stop()
 
@@ -373,11 +412,35 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	case <-timeout.C:
 		return profileResult{}, fmt.Errorf("ocpp: earlier charging profile for %s still unanswered after %s", id, commandTimeout)
 	}
-	var once sync.Once
-	release := func() { once.Do(func() { <-slot }) }
+	// Keep the slot until both the SDK and the waiting attempt finish. A
+	// late answer can still prove communication, but cannot seed deduplication.
+	var finished atomic.Int32
+	finish := func() {
+		if finished.Add(1) == 2 {
+			<-slot
+		}
+	}
+	async := false
+	defer func() {
+		if !async {
+			finish()
+		}
+		finish()
+	}()
 	if err := ctx.Err(); err != nil {
-		release()
 		return profileResult{}, fmt.Errorf("ocpp: charging profile for %s cancelled: %w", id, err)
+	}
+
+	var cadence cadenceAttempt
+	if s.cfg != nil && s.cfg.DiagnosticProfileChanges {
+		var err error
+		cadence, err = s.prepareCadence(alias, target, amps, numberPhases, allowSkip)
+		if err != nil {
+			return profileResult{}, err
+		}
+	}
+	if begin != nil {
+		begin()
 	}
 
 	// Buffered: the library's callback must never block if we have already
@@ -402,7 +465,7 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 				return true, nil
 			})
 		}
-		release()
+		finish()
 		done <- r
 	}
 
@@ -412,6 +475,7 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	// its own goroutine and the wait below still ends on ctx. The slot keeps
 	// this to one goroutine per charger.
 	sent := make(chan error, 1)
+	async = true
 	go func() {
 		var err error
 		if version == Version201 {
@@ -421,7 +485,7 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 		}
 		if err != nil {
 			// Not queued, so no answer will come.
-			release()
+			finish()
 		}
 		sent <- err
 	}()
@@ -434,6 +498,9 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 			}
 			sent = nil
 		case r := <-done:
+			if ctx.Err() == nil && r.answered && r.accepted && r.err == nil && cadence.eligible {
+				s.confirmCadence(alias, cadence)
+			}
 			return r, nil
 		case <-ctx.Done():
 			return profileResult{}, fmt.Errorf("ocpp: charging profile for %s cancelled: %w", id, ctx.Err())

@@ -90,12 +90,13 @@ type OCPP struct {
 	// other way — over a VPN interface, say, or a second NIC.
 	Bind string `yaml:"bind,omitempty" json:"bind,omitempty"`
 
-	Port               int    `yaml:"port,omitempty" json:"port,omitempty"`
-	PortV201           int    `yaml:"port_v201,omitempty" json:"port_v201,omitempty"`
-	Path               string `yaml:"path,omitempty" json:"path,omitempty"`
-	Username           string `yaml:"username,omitempty" json:"username,omitempty"`
-	Password           string `yaml:"password,omitempty" json:"password,omitempty"`
-	HeartbeatIntervalS int    `yaml:"heartbeat_interval_s,omitempty" json:"heartbeat_interval_s,omitempty"`
+	Port                     int    `yaml:"port,omitempty" json:"port,omitempty"`
+	PortV201                 int    `yaml:"port_v201,omitempty" json:"port_v201,omitempty"`
+	Path                     string `yaml:"path,omitempty" json:"path,omitempty"`
+	Username                 string `yaml:"username,omitempty" json:"username,omitempty"`
+	Password                 string `yaml:"password,omitempty" json:"password,omitempty"`
+	HeartbeatIntervalS       int    `yaml:"heartbeat_interval_s,omitempty" json:"heartbeat_interval_s,omitempty"`
+	DiagnosticProfileChanges bool   `yaml:"diagnostic_profile_changes,omitempty" json:"diagnostic_profile_changes,omitempty"`
 
 	// TLS serves wss:// instead of ws://. Optional, and worth the
 	// certificate management on any site where the charger and the box are
