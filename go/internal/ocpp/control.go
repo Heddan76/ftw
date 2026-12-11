@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -290,6 +291,11 @@ func (s *Server) setLimitOn(ctx context.Context, id string, connector int, amps 
 	alias, err := s.sockets.currentID(id)
 	if err != nil {
 		return err
+	}
+	if version, _ := s.handler.Version(id); version == Version16 {
+		// OCPP 1.6 §7.14 permits one decimal digit. Round down so the
+		// encoded profile never exceeds the controller's current ceiling.
+		amps = math.Floor(amps*10) / 10
 	}
 	target := chargerProfile(allConnectors)
 	if connector > 0 {

@@ -387,3 +387,56 @@ func TestSuspendedChargerStillAcceptsCommands(t *testing.T) {
 		t.Errorf("limit: got %v A, want 10 A", got)
 	}
 }
+
+func TestOCPP16RepeatedPreparingProfilesUseOneDecimalWithoutStartingTransaction(t *testing.T) {
+	port, srv := startServer(t, telemetry.NewStore(), "garage:1", "garage:2")
+	cp, peer, _ := connectCharger(t, srv, port, "garage")
+	if _, err := cp.StatusNotification(1, core.NoError, core.ChargePointStatusPreparing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.StatusNotification(2, core.NoError, core.ChargePointStatusAvailable); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	cmd := mustPayload(t, map[string]any{"action": "ev_set_current", "power_w": 5000,
+		"site_phases": 3, "voltage": 230, "cap_amps_per_phase": 7.24})
+	for i := 0; i < 2; i++ {
+		if i > 0 {
+			select {
+			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		if err := srv.Command(ctx, "garage:1", cmd); err != nil {
+			t.Fatal(err)
+		}
+		if got := peer.lastLimit(t); got != 7.2 {
+			t.Fatalf("wire limit = %v, want 7.2 A", got)
+		}
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if len(peer.profiles) != 2 {
+		t.Fatalf("received %d profiles, want two", len(peer.profiles))
+	}
+	for _, req := range peer.profiles {
+		p := req.ChargingProfile
+		if req.ConnectorId != 1 || p.ChargingProfileId != 2 || p.StackLevel != 1 ||
+			p.ChargingProfilePurpose != "TxDefaultProfile" || p.ChargingProfileKind != "Relative" ||
+			p.TransactionId != 0 || p.ChargingSchedule.StartSchedule != nil || p.ChargingSchedule.Duration != nil ||
+			p.ChargingSchedule.ChargingRateUnit != "A" || len(p.ChargingSchedule.ChargingSchedulePeriod) != 1 ||
+			p.ChargingSchedule.ChargingSchedulePeriod[0].StartPeriod != 0 ||
+			p.ChargingSchedule.ChargingSchedulePeriod[0].NumberPhases != nil {
+			t.Fatalf("unexpected profile: %+v schedule %+v", p, p.ChargingSchedule)
+		}
+	}
+	if got := srv.Handler().LastAmps("garage:1", 0); got != 7.2 {
+		t.Fatalf("remembered limit = %v, want 7.2 A", got)
+	}
+	if outlets := srv.Handler().Snapshot()["garage"].Connectors; len(outlets) != 2 || outlets[0].TxID >= 0 ||
+		!outlets[0].Connected || outlets[0].Charging || outlets[1].Connected {
+		t.Fatalf("profile changed the transaction or outlet state: %+v", outlets)
+	}
+}
