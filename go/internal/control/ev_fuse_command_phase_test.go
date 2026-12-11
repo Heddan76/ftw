@@ -155,3 +155,16 @@ func TestPreparingWithoutPowerUsesOnlyTheExistingFuseBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestVehiclePowerFlowDoesNotUseStaleOCPPWatts(t *testing.T) {
+	store := telemetry.NewStore()
+	now := time.Now()
+	old := now.Add(-2 * time.Minute).UnixMilli()
+	store.UpdateObservedEV("ocpp:1", 5000, nil, telemetry.ForecastPowerSample{
+		Version: 1, Known: true, Watts: 5000, MeasuredAtMS: old, ReceivedAtMS: old,
+	})
+	store.RecordDriverSuccess("ocpp:1")
+	if flow := onlineVehiclePowerFlow(store, now); flow.Live || flow.EVChargeW != 0 {
+		t.Fatalf("stale OCPP watts entered energy dispatch: %+v", flow)
+	}
+}

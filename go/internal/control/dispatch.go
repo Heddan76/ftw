@@ -213,11 +213,11 @@ type vehiclePowerFlow struct {
 	V2XDischargeW float64
 }
 
-func onlineVehiclePowerFlow(store *telemetry.Store) vehiclePowerFlow {
+func onlineVehiclePowerFlow(store *telemetry.Store, now time.Time) vehiclePowerFlow {
 	var out vehiclePowerFlow
 	for _, r := range store.ReadingsByType(telemetry.DerEV) {
 		h := store.DriverHealth(r.Driver)
-		if h == nil || !h.TelemetryLive() {
+		if h == nil || !h.TelemetryLive() || (r.EVPower != nil && !r.EVPowerCurrent(now)) {
 			continue
 		}
 		out.Live = true
@@ -1599,7 +1599,7 @@ func ComputeDispatch(
 	// hardware truth beats guesses. Positive V2X is a vehicle charging load;
 	// negative V2X is kept separate so the default controller does not
 	// opportunistically fill the house battery from the car.
-	vehicleFlow := onlineVehiclePowerFlow(store)
+	vehicleFlow := onlineVehiclePowerFlow(store, state.now())
 	if state.ManualEVChargingW == 0 && state.liveEVChargingW == 0 && state.EVChargingW > 0 {
 		state.ManualEVChargingW = state.EVChargingW
 	}

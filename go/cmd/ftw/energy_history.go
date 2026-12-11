@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"time"
 
 	"github.com/srcfl/ftw/go/internal/state"
 	"github.com/srcfl/ftw/go/internal/telemetry"
@@ -138,9 +139,22 @@ func buildEnergyObservations(st *state.Store, tel *telemetry.Store, ctrl tickPer
 		if !ok {
 			continue
 		}
-		data := energyNumbers(r.Data)
+		counter := chargerEnergyCounter(r.Data, energyNumbers(r.Data))
+		at := r.UpdatedAt.UnixMilli()
+		if r.EVPower != nil {
+			if !r.EVPowerCurrent(time.UnixMilli(hp.TsMs)) {
+				if counter != nil {
+					out = append(out, state.EnergyObservation{
+						AssetID: id, DeviceID: deviceID, AssetKind: state.AssetVehicleCharger,
+						Label: r.Driver, Flow: state.FlowVehicleCharge, AtMs: at, CounterWh: counter,
+					})
+				}
+				continue
+			}
+			at = r.EVPower.MeasuredAtMS
+		}
 		appendDirection(id, deviceID, state.AssetVehicleCharger, r.Driver,
-			state.FlowVehicleCharge, r.UpdatedAt.UnixMilli(), math.Max(r.RawW, 0), chargerEnergyCounter(r.Data, data), false)
+			state.FlowVehicleCharge, at, math.Max(r.RawW, 0), counter, false)
 	}
 
 	for _, r := range tel.ReadingsByType(telemetry.DerV2X) {
