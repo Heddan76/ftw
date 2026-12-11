@@ -69,7 +69,7 @@ type Server struct {
 	// see attemptLimit.
 	profileMu      sync.Mutex
 	profileSlots   map[string]chan struct{}
-	compositeQuery atomic.Bool
+	compositeQuery atomic.Pointer[compositeAttempt]
 }
 
 // Start brings up the OCPP CS on the configured bind:port. It returns once
@@ -136,6 +136,7 @@ func Start(ctx context.Context, cfg *Config, tel *telemetry.Store) (_ *Server, e
 	})
 
 	s := &Server{cfg: cfg, cs: cs, handler: h, sockets: sockets, done: make(chan struct{})}
+	wsServer.compositeQuery = &s.compositeQuery
 	h.identityProbe = s.requestBootNotification
 	h.later = sockets.later
 	h.SetManagedIDs(cfg.ManagedIDs)
@@ -242,7 +243,7 @@ func checkPort(port int) error {
 // would lock out every charger on a server with no username instead of
 // admitting them all. checkClient is always safe to register; it authorizes
 // everything when nothing is configured.
-func newListener(cfg *Config, auth *authorizer, sockets *socketSessions) (ws.WsServer, error) {
+func newListener(cfg *Config, auth *authorizer, sockets *socketSessions) (*guardedServer, error) {
 	var srv *ws.Server
 	if cfg.TLS.configured() {
 		// Half a TLS section is an error, not a reason to serve plaintext:

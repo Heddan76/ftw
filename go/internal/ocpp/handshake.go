@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -60,8 +61,9 @@ type guardedServer struct {
 	scheme string
 	// listenPath is the route the library registers in Start; subprotocols
 	// are the OCPP versions it accepts. Both are set before it serves.
-	listenPath   string
-	subprotocols []string
+	listenPath     string
+	subprotocols   []string
+	compositeQuery *atomic.Pointer[compositeAttempt]
 }
 
 func (g *guardedServer) SetCheckClientHandler(handler func(id string, r *http.Request) bool) {

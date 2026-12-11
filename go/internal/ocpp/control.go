@@ -382,7 +382,7 @@ func (s *Server) attemptLimit(ctx context.Context, id, alias string, amps float6
 	answer := func(r profileResult) {
 		if logWatchdogTraffic && version == Version16 {
 			slog.Info("ocpp profile reply", "version", version, "connector", target.connector,
-				"answered", r.answered, "accepted", r.accepted)
+				"answered", r.answered, "accepted", r.accepted, "status", r.status, "ocpp_code", safeCallErrorCode(r.err))
 		}
 		if r.answered && r.err == nil {
 			_, _ = boundCall(s.sockets, alias, func(id string) (bool, error) {
@@ -477,6 +477,17 @@ func (s *Server) sendProfileV16(id string, amps float64, numberPhases *int, targ
 		schedule,
 	)
 
+	if logWatchdogTraffic {
+		var phases any = "omitted"
+		if period.NumberPhases != nil {
+			phases = *period.NumberPhases
+		}
+		slog.Info("ocpp profile request", "version", Version16, "connector", target.connector,
+			"profile_id", profile.ChargingProfileId, "stack", profile.StackLevel,
+			"purpose", profile.ChargingProfilePurpose, "kind", profile.ChargingProfileKind,
+			"unit", schedule.ChargingRateUnit, "period_start_s", period.StartPeriod, "limit", period.Limit,
+			"number_phases", phases, "has_start", schedule.StartSchedule != nil, "has_duration", schedule.Duration != nil)
+	}
 	return s.cs.SetChargingProfile(id, func(conf *smartcharging.SetChargingProfileConfirmation, err error) {
 		r := profileResult{err: err}
 		if conf != nil {

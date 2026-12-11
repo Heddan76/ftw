@@ -223,10 +223,38 @@ func (g *guardedServer) SetMessageHandler(fn func(ws.Channel, []byte) error) {
 			return nil
 		}
 		<-b.ready
-		return fn(b, data)
+		query := g.activeComposite(b.alias)
+		if query == nil {
+			return fn(b, data)
+		}
+		kind, id, _ := ocppFrameHeader(data)
+		sent := query.messageID.Load()
+		matched := sent != nil && *sent == id && (kind == 3 || kind == 4)
+		if matched && kind == 4 {
+			query.callError.Store(true)
+		}
+		err := fn(b, data)
+		if matched && err != nil {
+			select {
+			case query.invalid <- struct{}{}:
+			default:
+			}
+		}
+		return err
 	})
 }
-func (g *guardedServer) Write(alias string, data []byte) error {
+func (g *guardedServer) Write(alias string, data []byte) (err error) {
+	if query := g.activeComposite(alias); query != nil {
+		kind, id, action := ocppFrameHeader(data)
+		if kind == 2 && id != "" && action == "GetCompositeSchedule" {
+			query.messageID.Store(&id)
+			defer func() {
+				if err != nil {
+					query.writeFailed.Store(true)
+				}
+			}()
+		}
+	}
 	b := g.sessions.lookup(alias)
 	if b == nil {
 		return errOldSocket

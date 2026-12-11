@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -164,5 +166,29 @@ func TestOCPPWatchdogDefaultBypassesLuaRegistry(t *testing.T) {
 	}
 	if len(names) != 2 || names[0] != "garage:1" || names[1] != "garage:2" {
 		t.Fatalf("default calls: %v", names)
+	}
+}
+
+func TestOCPPCompositeDiagnosticErrorsAreSanitized(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		body   string
+	}{
+		{&ocpp.CompositeCallError{Code: "NotSupported"}, http.StatusBadGateway, `{"error":"call_error","ocpp_code":"NotSupported"}`},
+		{ocpp.ErrCompositeInvalid, http.StatusBadGateway, `{"error":"invalid_response"}`},
+		{ocpp.ErrCompositeDisconnected, http.StatusServiceUnavailable, `{"error":"disconnected"}`},
+		{ocpp.ErrCompositeBusy, http.StatusConflict, `{"error":"busy"}`},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout, `{"error":"timeout"}`},
+		{errors.New("private upstream error"), http.StatusBadGateway, `{"error":"transport_error"}`},
+	} {
+		srv := New(&Deps{OCPPCompositeSchedule: func(context.Context, string, int) (ocpp.OutletCompositeSchedule, error) {
+			return ocpp.OutletCompositeSchedule{}, tc.err
+		}})
+		r := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/api/ocpp/chargers/garage/composite-schedule?connector=1", nil))
+		if r.Code != tc.status || strings.TrimSpace(r.Body.String()) != tc.body || r.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("got %d %q, want %d %q", r.Code, r.Body.String(), tc.status, tc.body)
+		}
 	}
 }

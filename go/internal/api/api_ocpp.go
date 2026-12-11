@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -75,15 +76,31 @@ func (s *Server) handleOCPPCompositeSchedule(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	result, err := s.deps.OCPPCompositeSchedule(r.Context(), r.PathValue("id"), int(connector[0]-'0'))
+	w.Header().Set("Cache-Control", "no-store")
+	if err == nil {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	status, reason, protocolCode := http.StatusBadGateway, "transport_error", ""
+	var call *ocpp.CompositeCallError
 	switch {
 	case errors.Is(err, ocpp.ErrCompositeUnavailable):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		status, reason = http.StatusNotFound, "unavailable"
 	case errors.Is(err, ocpp.ErrCompositeBusy):
-		http.Error(w, err.Error(), http.StatusConflict)
-	case err != nil:
-		http.Error(w, "charger did not return a composite schedule", http.StatusBadGateway)
-	default:
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, result)
+		status, reason = http.StatusConflict, "busy"
+	case errors.Is(err, ocpp.ErrCompositeDisconnected):
+		status, reason = http.StatusServiceUnavailable, "disconnected"
+	case errors.Is(err, ocpp.ErrCompositeInvalid):
+		reason = "invalid_response"
+	case errors.Is(err, context.DeadlineExceeded):
+		status, reason = http.StatusGatewayTimeout, "timeout"
+	case errors.Is(err, context.Canceled):
+		status, reason = http.StatusRequestTimeout, "canceled"
+	case errors.As(err, &call):
+		reason, protocolCode = "call_error", call.Code
 	}
+	writeJSON(w, status, struct {
+		Error    string `json:"error"`
+		OCPPCode string `json:"ocpp_code,omitempty"`
+	}{Error: reason, OCPPCode: protocolCode})
 }
